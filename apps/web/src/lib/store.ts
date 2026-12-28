@@ -6,6 +6,7 @@ import {
 } from "@voxforge/core";
 import { sql } from "./db";
 import { newId } from "./ids";
+import { canEditGlossaryRow } from "./glossary-auth";
 import type { Viewer } from "./session";
 
 export interface Policies {
@@ -74,13 +75,27 @@ export async function listGlossary(viewer: Viewer): Promise<GlossaryTerm[]> {
 }
 
 export async function upsertGlossaryTerm(viewer: Viewer, term: GlossaryTerm): Promise<GlossaryTerm> {
+  const requestedId = term.id?.trim();
+  if (requestedId) {
+    const existing = await sql<{ id: string; owner_sub: string | null; scope: string }>(
+      "select id, owner_sub, scope from glossary_terms where id = $1",
+      [requestedId],
+    );
+    const row = existing[0];
+    if (row && !canEditGlossaryRow(viewer, row)) {
+      throw new Error("forbidden_glossary_term");
+    }
+  }
+
   const scope = term.scope === "organization" && viewer.role === "admin" ? "organization" : "personal";
-  const id = term.id || newId("term");
-  await sql(
+  const id = requestedId || newId("term");
+  const written = await sql<{ id: string }>(
     `insert into glossary_terms (id, owner_sub, scope, term, aliases, phonetic, definition, locale)
      values ($1, $2, $3, $4, $5, $6, $7, $8)
      on conflict (id) do update set term = excluded.term, aliases = excluded.aliases, phonetic = excluded.phonetic,
-       definition = excluded.definition, locale = excluded.locale, scope = excluded.scope`,
+       definition = excluded.definition, locale = excluded.locale, scope = excluded.scope, owner_sub = excluded.owner_sub
+     where $9 = 'admin' or (glossary_terms.scope = 'personal' and glossary_terms.owner_sub = $10)
+     returning id`,
     [
       id,
       scope === "organization" ? null : viewer.sub,
@@ -90,8 +105,11 @@ export async function upsertGlossaryTerm(viewer: Viewer, term: GlossaryTerm): Pr
       JSON.stringify(term.phonetic ?? []),
       term.definition ?? "",
       term.locale ?? "any",
+      viewer.role,
+      viewer.sub,
     ],
   );
+  if (!written[0]) throw new Error("forbidden_glossary_term");
   return { ...term, id, scope };
 }
 
@@ -106,7 +124,7 @@ export async function deleteGlossaryTerm(viewer: Viewer, id: string): Promise<vo
 export async function importGlossary(viewer: Viewer, raw: string, format: "json" | "csv"): Promise<number> {
   const terms = parseGlossaryImport(raw, format);
   for (const term of terms) {
-    await upsertGlossaryTerm(viewer, term);
+    await upsertGlossaryTerm(viewer, { ...term, id: undefined });
   }
   return terms.length;
 }

@@ -6,9 +6,14 @@ import { useApp } from "@/components/Providers";
 export default function RouterPage() {
   const { tr, viewer } = useApp();
   const [endpoints, setEndpoints] = useState<Array<Record<string, string>>>([]);
+  const [forbidden, setForbidden] = useState(false);
 
   async function load() {
     const response = await fetch("/api/router");
+    if (response.status === 403) {
+      setForbidden(true);
+      return;
+    }
     const data = await response.json();
     setEndpoints(data.endpoints ?? []);
   }
@@ -18,6 +23,7 @@ export default function RouterPage() {
   return (
     <div>
       <div className="topbar"><h1>{tr("router")}</h1></div>
+      {forbidden && <p className="banner">{tr("adminOnly")}</p>}
       <section className="card">
         <table className="table">
           <thead><tr><th>Name</th><th>Model</th><th>URL</th><th>Status</th><th></th></tr></thead>

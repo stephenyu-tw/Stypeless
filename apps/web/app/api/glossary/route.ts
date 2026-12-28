@@ -40,9 +40,16 @@ export async function POST(request: Request) {
     const denied = requireRole(viewer, ["admin"]);
     if (denied) return denied;
   }
-  const saved = await upsertGlossaryTerm(viewer, term);
-  await writeAudit(viewer, "glossary.upsert", "glossary", saved.term);
-  return json({ term: saved });
+  try {
+    const saved = await upsertGlossaryTerm(viewer, term);
+    await writeAudit(viewer, "glossary.upsert", "glossary", saved.term);
+    return json({ term: saved });
+  } catch (error) {
+    if (error instanceof Error && error.message === "forbidden_glossary_term") {
+      return json({ error: "forbidden" }, 403);
+    }
+    throw error;
+  }
 }
 
 export async function DELETE(request: Request) {

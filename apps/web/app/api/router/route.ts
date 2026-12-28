@@ -7,6 +7,8 @@ import { newId } from "@/lib/ids";
 export async function GET(request: Request) {
   const viewer = await requireViewer(request);
   if (viewer instanceof Response) return viewer;
+  const denied = requireRole(viewer, ["admin", "auditor"]);
+  if (denied) return denied;
   const endpoints = await sql("select * from router_endpoints order by locality, name");
   return json({ endpoints, policies: await getPolicies() });
 }

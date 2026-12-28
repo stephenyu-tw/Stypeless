@@ -5,16 +5,53 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  macos:
-    runs-on: macos-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            artifact: stypeless-macos
+            files: |
+              apps/desktop/release/*.dmg
+              apps/desktop/release/*.zip
+            dist_args: --mac dmg zip --arm64 --x64
+          - os: windows-latest
+            artifact: stypeless-windows
+            files: apps/desktop/release/*.exe
+            dist_args: --win nsis portable --x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
-      - run: npm run dist -w @stypeless/desktop -- --mac dmg zip --arm64 --x64
+          cache: npm
+      - name: Install workspace dependencies
+        run: npm ci
+      - name: Verify Electron is installed and pinned
+        shell: bash
+        run: |
+          node -e "
+            const { createRequire } = require('node:module');
+            const requireFromDesktop = createRequire(require('node:path').resolve('apps/desktop/package.json'));
+            const installed = requireFromDesktop('electron/package.json').version;
+            const desktop = require('./apps/desktop/package.json');
+            const pinned = desktop.devDependencies.electron;
+            const configured = desktop.build.electronVersion;
+            if (installed !== pinned || configured !== pinned) {
+              console.error({ installed, pinned, configured });
+              process.exit(1);
+            }
+            console.log('electron', installed);
+          "
+      - name: Build desktop installers
+        run: npm run dist -w @stypeless/desktop -- ${{ matrix.dist_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -24,33 +61,32 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - uses: actions/upload-artifact@v4
         with:
-          name: stypeless-macos
-          path: |
-            apps/desktop/release/*.dmg
-            apps/desktop/release/*.zip
-      - name: Attach macOS artifacts to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            apps/desktop/release/*.dmg
-            apps/desktop/release/*.zip
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
 
-  windows:
-    runs-on: windows-latest
+  release:
+    needs: build
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Download successful installer artifacts
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v4
         with:
-          node-version: 22
-      - run: npm install
-      - run: npm run dist -w @stypeless/desktop -- --win nsis portable --x64
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stypeless-windows
-          path: apps/desktop/release/*.exe
-      - name: Attach Windows artifacts to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+          path: artifacts
+          merge-multiple: true
+      - name: List downloaded installers
+        if: steps.download.outcome == 'success'
+        run: find artifacts -type f | sort
+      - name: Attach installers to GitHub Release
+        if: steps.download.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
-          files: apps/desktop/release/*.exe
+          files: artifacts/**/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

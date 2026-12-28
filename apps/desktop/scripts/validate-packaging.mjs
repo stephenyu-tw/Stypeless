@@ -11,6 +11,14 @@ if (pkg.name !== "@stypeless/desktop") errors.push("desktop package name must be
 if (build.appId !== "app.stypeless.desktop") errors.push("appId must be app.stypeless.desktop");
 if (build.productName !== "Stypeless") errors.push("productName must be Stypeless");
 
+const pinnedElectron = pkg.devDependencies?.electron ?? "";
+if (!/^\d+\.\d+\.\d+$/.test(pinnedElectron)) {
+  errors.push("electron must be pinned to an exact version (no ^ or ~ range)");
+}
+if (build.electronVersion !== pinnedElectron) {
+  errors.push("build.electronVersion must match the pinned electron dependency");
+}
+
 const macTargets = build.mac?.target ?? [];
 const macNames = macTargets.map((item) => (typeof item === "string" ? item : item.target));
 if (!macNames.includes("dmg") || !macNames.includes("zip")) errors.push("mac targets must include dmg and zip");
@@ -22,6 +30,11 @@ if (build.mac?.entitlements !== "entitlements.mac.plist") errors.push("mac entit
 const winTargets = build.win?.target ?? [];
 const winNames = winTargets.map((item) => (typeof item === "string" ? item : item.target));
 if (!winNames.includes("nsis") || !winNames.includes("portable")) errors.push("win targets must include nsis and portable");
+if (!build.nsis?.artifactName || !build.portable?.artifactName) {
+  errors.push("nsis and portable artifactName values must be distinct");
+} else if (build.nsis.artifactName === build.portable.artifactName) {
+  errors.push("nsis and portable artifactName values must be distinct");
+}
 
 const entitlements = readFileSync(resolve(root, "entitlements.mac.plist"), "utf8");
 if (!entitlements.includes("com.apple.security.device.audio-input")) {

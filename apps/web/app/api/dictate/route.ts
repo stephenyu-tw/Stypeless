@@ -13,11 +13,14 @@ import { maybeLlmPolish } from "@/lib/llm";
 import { newId } from "@/lib/ids";
 import { sql } from "@/lib/db";
 import { json, requireViewer } from "@/lib/session";
+import { enforceRateLimit } from "@/lib/rate-limit";
 import { getPolicies, listGlossary, writeAudit } from "@/lib/store";
 
 export async function POST(request: Request) {
   const viewer = await requireViewer(request);
   if (viewer instanceof Response) return viewer;
+  const limited = await enforceRateLimit(viewer.sub, "dictate", 40);
+  if (limited) return limited;
 
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return json({ error: "invalid_json" }, 400);
@@ -45,6 +48,8 @@ export async function POST(request: Request) {
   let polished = result.polished;
   let llmUsed = false;
   if (body.useLlm) {
+    const llmLimited = await enforceRateLimit(viewer.sub, "llm", 15);
+    if (llmLimited) return llmLimited;
     const llm = await maybeLlmPolish(polished, {
       ...options,
       glossaryHints: glossaryPromptHints(glossary),

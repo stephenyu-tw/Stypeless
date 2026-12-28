@@ -1,7 +1,7 @@
 import { sql } from "@/lib/db";
 import { json, requireRole, requireViewer } from "@/lib/session";
 import { getPolicies, writeAudit } from "@/lib/store";
-import { assertSafeEndpoint } from "@/lib/safe-url";
+import { assertResolvedEndpoint } from "@/lib/safe-url";
 
 export async function POST(request: Request) {
   const viewer = await requireViewer(request);
@@ -23,7 +23,7 @@ export async function POST(request: Request) {
   } else {
     try {
       const policies = await getPolicies();
-      const url = assertSafeEndpoint(endpoint.base_url, {
+      const url = await assertResolvedEndpoint(endpoint.base_url, {
         allowLocal: endpoint.locality === "local" || policies.localOnly,
       });
       const probe = new URL("/models", url.origin + (url.pathname.endsWith("/") ? url.pathname : `${url.pathname}/`));

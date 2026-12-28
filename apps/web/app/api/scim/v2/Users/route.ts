@@ -1,5 +1,6 @@
 import { sql } from "@/lib/db";
 import { newId } from "@/lib/ids";
+import { json, requireRole, requireViewer } from "@/lib/session";
 
 function unauthorized() {
   return Response.json({ error: "unauthorized" }, { status: 401, headers: { "cache-control": "private, no-store" } });
@@ -12,8 +13,18 @@ function checkScimAuth(request: Request): boolean {
   return header === `Bearer ${expected}`;
 }
 
-export async function GET(request: Request) {
+async function authorize(request: Request) {
+  const viewer = await requireViewer(request);
+  if (viewer instanceof Response) return viewer;
+  const denied = requireRole(viewer, ["admin"]);
+  if (denied) return denied;
   if (!checkScimAuth(request)) return unauthorized();
+  return viewer;
+}
+
+export async function GET(request: Request) {
+  const auth = await authorize(request);
+  if (auth instanceof Response) return auth;
   const rows = await sql("select id, user_name, display_name, active, role from scim_users order by created_at desc");
   return Response.json(
     {
@@ -33,10 +44,11 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  if (!checkScimAuth(request)) return unauthorized();
+  const auth = await authorize(request);
+  if (auth instanceof Response) return auth;
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const userName = String(body?.userName ?? "").slice(0, 200);
-  if (!userName) return Response.json({ error: "invalid_user" }, { status: 400 });
+  if (!userName) return json({ error: "invalid_user" }, 400);
   const id = newId("scim");
   await sql(
     `insert into scim_users (id, user_name, display_name, active, role) values ($1,$2,$3,$4,$5)`,

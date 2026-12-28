@@ -1,7 +1,7 @@
 import { sql } from "@/lib/db";
 import { json, requireRole, requireViewer } from "@/lib/session";
 import { getPolicies, writeAudit } from "@/lib/store";
-import { assertSafeEndpoint } from "@/lib/safe-url";
+import { assertResolvedEndpoint } from "@/lib/safe-url";
 import { newId } from "@/lib/ids";
 
 export async function GET(request: Request) {
@@ -26,7 +26,7 @@ export async function POST(request: Request) {
   const baseUrl = String(body.baseUrl ?? "");
   if (!baseUrl.startsWith("local://")) {
     try {
-      assertSafeEndpoint(baseUrl, { allowLocal: locality === "local" || policies.localOnly });
+      await assertResolvedEndpoint(baseUrl, { allowLocal: locality === "local" || policies.localOnly });
     } catch (error) {
       return json({ error: error instanceof Error ? error.message : "invalid_endpoint" }, 400);
     }

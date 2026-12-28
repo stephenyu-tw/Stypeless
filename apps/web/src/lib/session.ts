@@ -1,7 +1,9 @@
 import { getIdentity, requireIdentity } from "../../cursor/identity.js";
 import { sql } from "./db";
+import { defaultRoleFor, type AppRole, type IdentityLike } from "./roles";
 
-export type AppRole = "admin" | "member" | "auditor";
+export type { AppRole, IdentityLike };
+export { defaultRoleFor };
 
 export interface Viewer {
   sub: string;
@@ -11,17 +13,6 @@ export interface Viewer {
   kind: "person" | "key";
   simulated: boolean;
 }
-
-type IdentityLike = {
-  verified: true;
-  sub: string;
-  email: string;
-  name: string;
-  kind: "person" | "key";
-  simulated?: boolean;
-  appVisibility?: string;
-  teamRole?: string;
-};
 
 export async function requireViewer(request: Request): Promise<Viewer | Response> {
   const identity = await requireIdentity(request);
@@ -36,9 +27,10 @@ export async function optionalViewer(request: Request): Promise<Viewer | null> {
 }
 
 async function upsertViewer(identity: IdentityLike): Promise<Viewer> {
-  const defaultRole = resolveDefaultRole(identity);
   const existing = await sql<{ app_role: AppRole }>("select app_role from viewers where sub = $1", [identity.sub]);
-  const role = existing[0]?.app_role ?? defaultRole;
+  const adminRows = await sql<{ count: string }>("select count(*)::text as count from viewers where app_role = 'admin'");
+  const adminExists = Number(adminRows[0]?.count ?? 0) > 0;
+  const role = existing[0]?.app_role ?? defaultRoleFor(identity, adminExists);
   await sql(
     `insert into viewers (sub, email, name, app_role)
      values ($1, $2, $3, $4)
@@ -53,13 +45,6 @@ async function upsertViewer(identity: IdentityLike): Promise<Viewer> {
     kind: identity.kind,
     simulated: Boolean(identity.simulated),
   };
-}
-
-function resolveDefaultRole(identity: IdentityLike): AppRole {
-  if (identity.kind === "key") return "member";
-  if (identity.appVisibility === "private") return "admin";
-  if (identity.teamRole === "admin") return "admin";
-  return "member";
 }
 
 export function requireRole(viewer: Viewer, roles: AppRole[]): Response | null {

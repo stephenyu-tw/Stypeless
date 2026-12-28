@@ -1,10 +1,13 @@
 import { buildDiff, rewriteSelection, type Lang, type ProfileId } from "@voxforge/core";
 import { json, requireViewer } from "@/lib/session";
+import { enforceRateLimit } from "@/lib/rate-limit";
 import { getPolicies, listGlossary, writeAudit } from "@/lib/store";
 
 export async function POST(request: Request) {
   const viewer = await requireViewer(request);
   if (viewer instanceof Response) return viewer;
+  const limited = await enforceRateLimit(viewer.sub, "rewrite", 40);
+  if (limited) return limited;
   const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
   const selected = String(body?.selected ?? "").slice(0, 20000);
   const instruction = String(body?.instruction ?? "").slice(0, 2000);

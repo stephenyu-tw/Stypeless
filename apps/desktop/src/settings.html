@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* http://localhost:*;" />
     <title>Stypeless Settings</title>
     <style>
       body { margin: 0; font-family: "Segoe UI", "PingFang TC", sans-serif; background: #0b0d10; color: #eef3f8; }
@@ -30,6 +31,7 @@
       <section id="local" class="active">
         <div>Ollama: <span id="llm">checking…</span></div>
         <div>Local ASR: <span id="asr">checking…</span></div>
+        <div>Warm state: <span id="warm">cold</span></div>
         <div>macOS Microphone: <span id="mic">n/a</span></div>
         <div>macOS Accessibility: <span id="ax">n/a</span></div>
         <label>ASR model
@@ -56,6 +58,7 @@
         </label>
         <p>One command: <code>bash scripts/setup-local.sh</code> or <code>powershell -File scripts/setup-local.ps1</code></p>
         <button id="copySetup">Copy setup command</button>
+        <button id="warmupNow">Warm local models now</button>
       </section>
       <section id="cloud">
         <label>Groq API key <input id="groqKey" type="password" placeholder="gsk_…" /></label>
@@ -121,6 +124,9 @@
         $("asr").className = health.asr.status === "healthy" ? "ok" : "bad";
         $("llm").textContent = health.llm.status + (health.llm.latencyMs != null ? ` (${health.llm.latencyMs} ms)` : "");
         $("llm").className = health.llm.status === "healthy" ? "ok" : "bad";
+        const warmup = health.warmup || (await window.stypeless.getWarmup());
+        $("warm").textContent = warmup.modelWarm ? `warm · ${warmup.detail || ""}` : `${warmup.asr || "cold"} · ${warmup.detail || ""}`;
+        $("warm").className = warmup.modelWarm ? "ok" : "bad";
         const permissions = await window.stypeless.getPermissions();
         $("mic").textContent = permissions.microphone;
         $("ax").textContent = permissions.accessibility;
@@ -129,6 +135,11 @@
       $("copySetup").onclick = async () => {
         const command = navigator.platform.includes("Win") ? "powershell -File scripts/setup-local.ps1" : "bash scripts/setup-local.sh";
         await navigator.clipboard.writeText(command);
+      };
+      $("warmupNow").onclick = async () => {
+        $("warm").textContent = "warming…";
+        await window.stypeless.warmup();
+        await refresh();
       };
 
       $("save").onclick = async () => {

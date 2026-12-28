@@ -1,7 +1,12 @@
 import * as OpenCC from "opencc-js";
 import type { TextChange } from "./types";
 
-const converter = OpenCC.Converter({ from: "cn", to: "tw" });
+let converter: ((text: string) => string) | null = null;
+
+function getConverterSync(): (text: string) => string {
+  if (!converter) converter = OpenCC.Converter({ from: "cn", to: "tw" });
+  return converter;
+}
 
 const TAIWAN_PHRASES: Array<[RegExp, string]> = [
   [/软件/g, "軟體"],
@@ -15,7 +20,10 @@ const TAIWAN_PHRASES: Array<[RegExp, string]> = [
   [/默認/g, "預設"],
   [/质量/g, "品質"],
   [/質量/g, "品質"],
-  [/程序(?!員|员)/g, "程式"],
+  [/程序(?=設計|员|員|碼|码|語言|语言)/g, "程式"],
+  [/寫程序/g, "寫程式"],
+  [/写程序/g, "寫程式"],
+  [/計劃/g, "計畫"],
   [/服务器/g, "伺服器"],
   [/服務器/g, "伺服器"],
   [/内存/g, "記憶體"],
@@ -34,7 +42,7 @@ const SIMPLIFIED_HINT = /[国门开关东车这为说时会过还对经现发后
 
 export function normalizeZhTw(text: string): { text: string; changes: TextChange[] } {
   const original = text;
-  let next = containsSimplifiedHint(text) ? converter(text) : text;
+  let next = getConverterSync()(text);
   for (const [pattern, replacement] of TAIWAN_PHRASES) {
     next = next.replace(pattern, replacement);
   }
@@ -64,10 +72,6 @@ function hasNearbyHan(source: string, offset: number): boolean {
   return /[\u4e00-\u9fff]/.test(slice);
 }
 
-function containsSimplifiedHint(text: string): boolean {
-  return SIMPLIFIED_HINT.test(text) || converter(text) !== text && /[国门开关东车这为说时会过还对经现]/.test(text);
-}
-
 export function containsSimplifiedLeakage(text: string): boolean {
-  return containsSimplifiedHint(text);
+  return SIMPLIFIED_HINT.test(text);
 }

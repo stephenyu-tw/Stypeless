@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { SAMPLE_CARDS } from "@/lib/samples-ui";
+import { concatFloat32, downsampleTo16k, encodePcm16Wav } from "@/lib/pcm";
 import { useApp } from "./Providers";
 import { Waveform } from "./Waveform";
 
@@ -19,15 +20,22 @@ type DictateResponse = {
   fallbackBanner?: string | null;
   stats: { words: number; timeSavedSeconds: number; fillersRemoved: number; piiRedacted: number };
   stages: Array<{ id: string; label: string; durationMs: number }>;
+  telemetry?: {
+    modelWarm: boolean;
+    audioFinalizeMs: number;
+    asrMs: number;
+    llmMs: number;
+    pasteMs: number;
+    totalStopToPasteMs: number;
+  };
 };
 type Health = {
   mode: string;
   fallbackBanner: string | null;
   localAsr: { status: string; latencyMs: number | null; name: string };
   localLlm: { status: string; latencyMs: number | null; name: string };
+  warmup?: { asr: string; llm: string; modelWarm: boolean; detail: string };
 };
-
-const SPEECH_LANG: Record<Lang, string> = { "zh-TW": "zh-TW", ja: "ja-JP", en: "en-US", vi: "vi-VN" };
 
 function statusLabel(status: string | undefined, tr: (key: "healthy" | "unreachable" | "degraded") => string): string {
   if (status === "healthy") return tr("healthy");
@@ -51,15 +59,28 @@ export function Studio() {
   const [result, setResult] = useState<DictateResponse | null>(null);
   const [error, setError] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
+  const [warmupLabel, setWarmupLabel] = useState("warming");
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
-  const recognitionRef = useRef<SpeechRecognition | null>(null);
   const audioRef = useRef<{ stream: MediaStream; ctx: AudioContext } | null>(null);
+  const workletRef = useRef<AudioWorkletNode | null>(null);
+  const pcmRef = useRef<Float32Array[]>([]);
+  const progressiveRef = useRef<number | null>(null);
+  const partialRef = useRef("");
+  const asrMsRef = useRef(0);
 
   useEffect(() => {
     fetch("/api/providers/health")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => data && setHealth(data))
       .catch(() => undefined);
+    fetch("/api/providers/warmup", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data) return;
+        setWarmupLabel(data.modelWarm ? "ASR warm" : data.asr || "cold");
+        setHealth((current) => (current ? { ...current, warmup: data } : current));
+      })
+      .catch(() => setWarmupLabel("cold"));
     return () => stopAll();
   }, []);
 
@@ -67,7 +88,7 @@ export function Studio() {
     await polishSample(sampleId, targetLang, text);
   }
 
-  async function polishSample(sampleId: string | undefined, outputLang: Lang, text = "") {
+  async function polishSample(sampleId: string | undefined, outputLang: Lang, text = "", extra: Record<string, unknown> = {}) {
     setError("");
     const response = await fetch("/api/dictate", {
       method: "POST",
@@ -76,12 +97,13 @@ export function Studio() {
         text,
         sampleId,
         sourceLang: sampleId ? undefined : sourceLang,
-        targetLang: outputLang,
+        targetLang: sampleId || translate ? outputLang : sourceLang === "auto" ? undefined : sourceLang,
         profile: sampleId ? SAMPLE_CARDS.find((item) => item.id === sampleId)?.profile : profile,
         keigo: sampleId ? SAMPLE_CARDS.find((item) => item.id === sampleId)?.keigo ?? keigo : keigo,
         translate: translate || Boolean(sampleId && outputLang !== SAMPLE_CARDS.find((item) => item.id === sampleId)?.lang),
         mode,
         useLlm: true,
+        ...extra,
       }),
     });
     const data = await response.json();
@@ -95,12 +117,13 @@ export function Studio() {
 
   async function startMic() {
     setError("");
-    const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Speech) {
-      setError("Web Speech API is unavailable in this browser. Use a sample scenario.");
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      setError("Microphone permission is required for local dictation.");
       return;
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const ctx = new AudioContext();
     const source = ctx.createMediaStreamSource(stream);
     const gain = ctx.createGain();
@@ -111,20 +134,45 @@ export function Studio() {
     gain.connect(node);
     audioRef.current = { stream, ctx };
     setAnalyser(node);
+    pcmRef.current = [];
+    partialRef.current = "";
+    asrMsRef.current = 0;
 
-    const recognition = new Speech();
-    recognition.lang = SPEECH_LANG[sourceLang === "auto" ? (lang === "en" || lang === "ja" || lang === "vi" ? lang : "zh-TW") : sourceLang];
-    recognition.continuous = true;
-    recognition.interimResults = true;
-    recognition.onresult = (event: SpeechRecognitionEvent) => {
-      let transcript = "";
-      for (let i = 0; i < event.results.length; i += 1) transcript += event.results[i][0].transcript;
-      setRaw(transcript);
-      setVad(true);
+    await ctx.audioWorklet.addModule("/pcm-worklet.js");
+    const worklet = new AudioWorkletNode(ctx, "pcm-capture");
+    worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
+      pcmRef.current.push(new Float32Array(event.data));
     };
-    recognition.onerror = () => setVad(false);
-    recognition.start();
-    recognitionRef.current = recognition;
+    source.connect(worklet);
+    workletRef.current = worklet;
+
+    const transcribePcm = async () => {
+      if (!pcmRef.current.length) return "";
+      const wav = encodePcm16Wav(downsampleTo16k(concatFloat32(pcmRef.current), ctx.sampleRate));
+      const form = new FormData();
+      form.set("file", wav, "speech.wav");
+      form.set("language", sourceLang);
+      form.set("mode", mode);
+      const response = await fetch("/api/transcribe", { method: "POST", body: form });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.text) {
+        asrMsRef.current = data.latencyMs ?? asrMsRef.current;
+        return String(data.text);
+      }
+      return "";
+    };
+
+    progressiveRef.current = window.setInterval(() => {
+      transcribePcm()
+        .then((text) => {
+          if (text) {
+            partialRef.current = text;
+            setRaw(text);
+            setVad(true);
+          }
+        })
+        .catch(() => undefined);
+    }, 2500);
     setListening(true);
 
     const buffer = new Uint8Array(node.frequencyBinCount);
@@ -139,8 +187,10 @@ export function Studio() {
   }
 
   function stopAll() {
-    recognitionRef.current?.stop();
-    recognitionRef.current = null;
+    if (progressiveRef.current) window.clearInterval(progressiveRef.current);
+    progressiveRef.current = null;
+    workletRef.current?.disconnect();
+    workletRef.current = null;
     audioRef.current?.stream.getTracks().forEach((track) => track.stop());
     audioRef.current?.ctx.close().catch(() => undefined);
     audioRef.current = null;
@@ -150,9 +200,35 @@ export function Studio() {
   }
 
   async function stopAndPolish() {
-    const text = raw;
+    const stopStarted = Date.now();
+    const sampleRate = audioRef.current?.ctx.sampleRate ?? 48000;
+    const wav = pcmRef.current.length
+      ? encodePcm16Wav(downsampleTo16k(concatFloat32(pcmRef.current), sampleRate))
+      : null;
+    const audioFinalizeMs = Date.now() - stopStarted;
+    let text = partialRef.current || raw;
+    if (wav && wav.size > 44) {
+      const form = new FormData();
+      form.set("file", wav, "speech.wav");
+      form.set("language", sourceLang);
+      form.set("mode", mode);
+      const response = await fetch("/api/transcribe", { method: "POST", body: form });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.text) {
+        text = data.text;
+        asrMsRef.current = data.latencyMs ?? asrMsRef.current;
+        setRaw(text);
+      } else if (partialRef.current) {
+        text = partialRef.current;
+      }
+    }
     stopAll();
-    if (text.trim()) await polish(text);
+    if (text.trim()) {
+      await polishSample(undefined, targetLang, text, {
+        asrMs: asrMsRef.current,
+        audioFinalizeMs,
+      });
+    }
   }
 
   const asrOk = health?.localAsr.status === "healthy" || health?.localAsr.status === "degraded";
@@ -168,6 +244,7 @@ export function Studio() {
         <div className="row">
           <span className={`pill ${asrOk ? "on" : ""}`}>{tr("asrHealth")} {statusLabel(health?.localAsr.status, tr)}</span>
           <span className={`pill ${llmOk ? "on" : ""}`}>{tr("llmHealth")} {statusLabel(health?.localLlm.status, tr)}</span>
+          <span className={`pill ${health?.warmup?.modelWarm ? "on" : ""}`}>{tr("warmState")} {warmupLabel}</span>
           <span className={`pill ${vad ? "on" : ""}`}>VAD {vad ? "speech" : "silence"}</span>
           <span className="pill">{listening ? "LIVE" : "IDLE"}</span>
         </div>
@@ -317,16 +394,14 @@ export function Studio() {
               </tbody>
             </table>
             <p className="muted">{tr("pii")}: {result.stats.piiRedacted} · ZDR: {result.zdr ? "on" : "off"} · {result.mode ?? "rules"} / {result.provider ?? "rules"}</p>
+            {result.telemetry && (
+              <p className="muted">
+                modelWarm={String(result.telemetry.modelWarm)} · asr {result.telemetry.asrMs} ms · llm {result.telemetry.llmMs} ms · stop→paste {result.telemetry.totalStopToPasteMs} ms
+              </p>
+            )}
           </section>
         </div>
       )}
     </div>
   );
-}
-
-declare global {
-  interface Window {
-    SpeechRecognition?: typeof SpeechRecognition;
-    webkitSpeechRecognition?: typeof SpeechRecognition;
-  }
 }

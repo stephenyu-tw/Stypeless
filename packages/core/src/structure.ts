@@ -8,18 +8,18 @@ export function structureText(
   let next = text.trim();
 
   next = next
-    .replace(/(?:第一|首先)[，,、:\s]*/g, "\n1. ")
-    .replace(/(?:第二|其次)[，,、:\s]*/g, "\n2. ")
-    .replace(/(?:第三|最後)[，,、:\s]*/g, "\n3. ")
-    .replace(/(?:まず)[、,\s]*/g, "\n1. ")
-    .replace(/(?:次に)[、,\s]*/g, "\n2. ")
-    .replace(/(?:最後に)[、,\s]*/g, "\n3. ")
-    .replace(/\b(?:first|firstly)[,:\s]+/gi, "\n1. ")
-    .replace(/\b(?:second|secondly)[,:\s]+/gi, "\n2. ")
-    .replace(/\b(?:third|finally)[,:\s]+/gi, "\n3. ")
-    .replace(/\b(?:thứ nhất|đầu tiên)[,:\s]+/gi, "\n1. ")
-    .replace(/\b(?:thứ hai|tiếp theo)[,:\s]+/gi, "\n2. ")
-    .replace(/\b(?:thứ ba|cuối cùng)[,:\s]+/gi, "\n3. ")
+    .replace(/(?:第一|首先)[，,、:]+/g, "\n1. ")
+    .replace(/(?:第二|其次)[，,、:]+/g, "\n2. ")
+    .replace(/(?:第三|最後)[，,、:]+/g, "\n3. ")
+    .replace(/(?:まず)[、,]+/g, "\n1. ")
+    .replace(/(?:次に)[、,]+/g, "\n2. ")
+    .replace(/(?:最後に)[、,]+/g, "\n3. ")
+    .replace(/\b(?:first|firstly)[,:]+/gi, "\n1. ")
+    .replace(/\b(?:second|secondly)[,:]+/gi, "\n2. ")
+    .replace(/\b(?:third|finally)[,:]+/gi, "\n3. ")
+    .replace(/\b(?:thứ nhất|đầu tiên)[,:]+/gi, "\n1. ")
+    .replace(/\b(?:thứ hai|tiếp theo)[,:]+/gi, "\n2. ")
+    .replace(/\b(?:thứ ba|cuối cùng)[,:]+/gi, "\n3. ")
     .replace(/^\n/, "")
     .trim();
 

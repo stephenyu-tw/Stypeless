@@ -76,6 +76,7 @@ const dict = {
     healthy: "正常",
     unreachable: "未連線",
     degraded: "延遲偏高",
+    warmState: "模型預熱",
   },
   en: {
     product: "Stypeless",
@@ -145,6 +146,7 @@ const dict = {
     healthy: "healthy",
     unreachable: "unreachable",
     degraded: "degraded",
+    warmState: "Warm state",
   },
   ja: {
     product: "Stypeless",
@@ -214,6 +216,7 @@ const dict = {
     healthy: "正常",
     unreachable: "未接続",
     degraded: "遅延あり",
+    warmState: "ウォーム状態",
   },
   vi: {
     product: "Stypeless",
@@ -283,6 +286,7 @@ const dict = {
     healthy: "ổn định",
     unreachable: "chưa kết nối",
     degraded: "độ trễ cao",
+    warmState: "Làm nóng mô hình",
   },
 } as const;
 

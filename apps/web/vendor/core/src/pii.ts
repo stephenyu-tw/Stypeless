@@ -1,9 +1,9 @@
 import type { PiiMatch, TextChange } from "./types";
 
 const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const PHONE = /(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{2,4}\)?[\s-]?)?\d{3,4}[\s-]?\d{3,4}\b/g;
+const PHONE = /\+?\d[\d\s-]{7,16}\d/g;
 const TW_MOBILE = /\b09\d{2}[\s-]?\d{3}[\s-]?\d{3}\b/g;
-const CARD = /\b(?:\d[ -]*?){13,19}\b/g;
+const CARD = /\b\d(?:[ -]?\d){12,18}\b/g;
 const API_KEY =
   /\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,})\b/g;
 const TW_ID = /\b[A-Z][12]\d{8}\b/g;

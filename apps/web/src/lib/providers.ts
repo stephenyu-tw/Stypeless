@@ -71,7 +71,7 @@ async function probe(url: string, timeoutMs = 1200): Promise<{ ok: boolean; late
   const started = Date.now();
   try {
     const response = await fetch(url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-    return { ok: response.ok || response.status === 401 || response.status === 404 || response.status === 405, latencyMs: Date.now() - started, status: response.status };
+    return { ok: response.ok || response.status === 401, latencyMs: Date.now() - started, status: response.status };
   } catch {
     return { ok: false, latencyMs: Date.now() - started, status: 0 };
   }
@@ -91,11 +91,17 @@ export async function probeLocalAsr(): Promise<ProviderProbe> {
     { id: "whispercpp", name: FALLBACK_ASR_PRESET.name, url: localAsrUrl() },
   ];
   for (const candidate of candidates) {
-    const healthUrl = candidate.url.includes("/audio/transcriptions")
-      ? `${originOf(candidate.url)}/v1/models`
-      : `${originOf(candidate.url)}/health`;
-    const result = await probe(healthUrl);
-    if (result.ok) {
+    const origin = originOf(candidate.url);
+    const healthUrls = [`${origin}/health`, `${origin}/v1/models`, `${origin}/`];
+    for (const healthUrl of healthUrls) {
+      const result = await probe(healthUrl);
+      if (!result.ok) continue;
+      if (healthUrl.endsWith("/health")) {
+        const warm = await fetch(healthUrl, { signal: AbortSignal.timeout(800) })
+          .then((response) => response.json())
+          .catch(() => null) as { modelWarm?: boolean; ok?: boolean } | null;
+        if (warm && warm.modelWarm === false) continue;
+      }
       return {
         id: candidate.id,
         name: candidate.name,
@@ -159,6 +165,17 @@ export function cloudKeyState(): { groq: boolean; openai: boolean; anthropic: bo
   };
 }
 
+let healthCache: { at: number; ramGb: number; value: ProviderHealth } | null = null;
+
+export async function getCachedProviderHealth(ramGb = 16, ttlMs = 8000): Promise<ProviderHealth> {
+  if (healthCache && healthCache.ramGb === ramGb && Date.now() - healthCache.at < ttlMs) {
+    return healthCache.value;
+  }
+  const value = await getProviderHealth(ramGb);
+  healthCache = { at: Date.now(), ramGb, value };
+  return value;
+}
+
 export async function getProviderHealth(ramGb = 16): Promise<ProviderHealth> {
   const [localAsr, localLlm] = await Promise.all([probeLocalAsr(), probeLocalLlm()]);
   const keys = cloudKeyState();
@@ -189,37 +206,89 @@ export async function transcribeAudio(
   audio: Blob,
   language: SourceLang = "auto",
   mode: InferenceMode | "auto" = "auto",
-): Promise<{ text: string; provider: string; mode: InferenceMode; latencyMs: number }> {
+): Promise<{ text: string; provider: string; mode: InferenceMode; latencyMs: number; modelWarm: boolean }> {
   const started = Date.now();
-  const lang = language === "auto" ? undefined : language;
+  const lang = language === "auto" ? "auto" : language;
   const specialist = language !== "auto" ? specialistAsrFor(language) : undefined;
 
   if (mode !== "cloud-turbo") {
-    const localTargets = [
-      specialist?.endpointHint,
-      qwenAsrUrl(),
-      localAsrUrl(),
-    ].filter(Boolean) as string[];
+    const localTargets: string[] = [];
+    if (specialist?.endpointHint && (await endpointReady(specialist.endpointHint))) {
+      localTargets.push(specialist.endpointHint);
+    }
+    localTargets.push(qwenAsrUrl(), localAsrUrl());
     for (const endpoint of localTargets) {
-      const text = await postTranscription(endpoint, audio, lang);
+      const text = await transcribeLocal(endpoint, audio, lang);
       if (text) {
-        return { text, provider: endpoint.includes("8178") ? "whisper.cpp" : "local-asr", mode: "local-free", latencyMs: Date.now() - started };
+        return {
+          text,
+          provider: endpoint.includes("8178") ? "whisper.cpp" : "local-asr",
+          mode: "local-free",
+          latencyMs: Date.now() - started,
+          modelWarm: true,
+        };
       }
     }
   }
 
   const groq = process.env.GROQ_API_KEY?.trim();
   if (groq && mode !== "local-free") {
-    const text = await postTranscription("https://api.groq.com/openai/v1/audio/transcriptions", audio, lang, groq, "whisper-large-v3-turbo");
-    if (text) return { text, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started };
+    const text = await postTranscription("https://api.groq.com/openai/v1/audio/transcriptions", audio, lang === "auto" ? undefined : lang, groq, "whisper-large-v3-turbo");
+    if (text) return { text, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started, modelWarm: true };
   }
   const openai = process.env.OPENAI_API_KEY?.trim();
   if (openai && mode !== "local-free") {
-    const text = await postTranscription("https://api.openai.com/v1/audio/transcriptions", audio, lang, openai, "whisper-1");
-    if (text) return { text, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started };
+    const text = await postTranscription("https://api.openai.com/v1/audio/transcriptions", audio, lang === "auto" ? undefined : lang, openai, "whisper-1");
+    if (text) return { text, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started, modelWarm: true };
   }
 
-  return { text: "", provider: "none", mode: "rules", latencyMs: Date.now() - started };
+  return { text: "", provider: "none", mode: "rules", latencyMs: Date.now() - started, modelWarm: false };
+}
+
+async function endpointReady(endpoint: string): Promise<boolean> {
+  const origin = originOf(endpoint);
+  for (const healthUrl of [`${origin}/health`, `${origin}/v1/models`]) {
+    const result = await probe(healthUrl, 350);
+    if (result.ok) return true;
+  }
+  return false;
+}
+
+function whisperLanguage(language?: string): string {
+  if (!language || language === "auto") return "auto";
+  return language === "zh-TW" ? "zh" : language;
+}
+
+async function transcribeLocal(endpoint: string, audio: Blob, language?: string): Promise<string | null> {
+  const origin = originOf(endpoint);
+  if (endpoint.includes("8178") || process.env.LOCAL_ASR_PROTOCOL === "whisper-cpp") {
+    const whisper = await postWhisperInference(`${origin}/inference`, audio, language);
+    if (whisper) return whisper;
+  }
+  const model = endpoint.includes("8000")
+    ? process.env.LOCAL_QWEN_ASR_MODEL?.trim() || "Qwen3-ASR-1.7B"
+    : process.env.LOCAL_ASR_MODEL?.trim() || "whisper-large-v3-turbo";
+  return postTranscription(endpoint, audio, language === "auto" ? undefined : language, undefined, model, 60000);
+}
+
+async function postWhisperInference(endpoint: string, audio: Blob, language?: string): Promise<string | null> {
+  try {
+    const form = new FormData();
+    form.set("file", audio, audio.type.includes("wav") ? "speech.wav" : "speech.webm");
+    form.set("language", whisperLanguage(language));
+    form.set("response_format", "json");
+    form.set("temperature", "0");
+    const response = await fetch(endpoint, {
+      method: "POST",
+      body: form,
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json().catch(() => null)) as { text?: string } | null;
+    return data?.text?.trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 async function postTranscription(
@@ -228,19 +297,23 @@ async function postTranscription(
   language?: string,
   apiKey?: string,
   model = "whisper-1",
+  timeoutMs = 20000,
 ): Promise<string | null> {
   try {
     const form = new FormData();
-    form.set("file", audio, "speech.webm");
+    const filename = audio.type.includes("wav") ? "speech.wav" : audio.type.includes("mpeg") ? "speech.mp3" : "speech.webm";
+    form.set("file", audio, filename);
     form.set("model", model);
+    form.set("response_format", "json");
     if (language) form.set("language", language === "zh-TW" ? "zh" : language);
+    else form.set("language", "auto");
     const headers: Record<string, string> = {};
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
     const response = await fetch(endpoint, {
       method: "POST",
       headers,
       body: form,
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) return null;
     const data = (await response.json().catch(() => null)) as { text?: string } | null;
@@ -291,7 +364,39 @@ export async function routePolish(
   return { text, used: false, provider: "rules", mode: "rules", latencyMs: Date.now() - started };
 }
 
+function chunkForLlm(text: string, size = 6000): string[] {
+  if (text.length <= size) return [text];
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length) {
+    if (rest.length <= size) {
+      chunks.push(rest);
+      break;
+    }
+    const window = rest.slice(0, size);
+    const splitAt = Math.max(window.lastIndexOf("\n"), window.lastIndexOf("。"), window.lastIndexOf(". "), window.lastIndexOf(" "));
+    const take = splitAt > size * 0.5 ? splitAt + 1 : size;
+    chunks.push(rest.slice(0, take));
+    rest = rest.slice(take);
+  }
+  return chunks;
+}
+
 async function chatOllama(
+  text: string,
+  options: PipelineOptions & { glossaryHints: string },
+): Promise<string | null> {
+  const parts = chunkForLlm(text);
+  const outputs: string[] = [];
+  for (const part of parts) {
+    const polished = await chatOllamaOnce(part, options);
+    if (!polished) return outputs.length ? `${outputs.join("")}${part}` : null;
+    outputs.push(polished);
+  }
+  return outputs.join(parts.length > 1 ? " " : "");
+}
+
+async function chatOllamaOnce(
   text: string,
   options: PipelineOptions & { glossaryHints: string },
 ): Promise<string | null> {
@@ -302,13 +407,18 @@ async function chatOllama(
       body: JSON.stringify({
         model: defaultLocalLlmModel(),
         stream: false,
-        options: { temperature: 0.1 },
+        keep_alive: "60m",
+        think: false,
+        options: {
+          temperature: 0.1,
+          num_predict: Math.min(512, Math.max(64, Math.ceil(text.length * 1.4))),
+        },
         messages: [
           { role: "system", content: systemFor(options) },
-          { role: "user", content: text.slice(0, 8000) },
+          { role: "user", content: text },
         ],
       }),
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(30000),
     });
     if (!response.ok) return null;
     const data = (await response.json()) as { message?: { content?: string } };
@@ -339,10 +449,10 @@ async function chatOpenAiCompat(
         temperature: 0.1,
         messages: [
           { role: "system", content: systemFor(options) },
-          { role: "user", content: text.slice(0, 8000) },
+          { role: "user", content: text },
         ],
       }),
-      signal: AbortSignal.timeout(allowLocal ? 8000 : 12000),
+      signal: AbortSignal.timeout(allowLocal ? 30000 : 12000),
     });
     if (!response.ok) return null;
     const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -369,7 +479,7 @@ async function anthropicChat(
         model: "claude-3-5-haiku-latest",
         max_tokens: 1200,
         system: systemFor(options),
-        messages: [{ role: "user", content: text.slice(0, 8000) }],
+        messages: [{ role: "user", content: text }],
       }),
       signal: AbortSignal.timeout(12000),
     });

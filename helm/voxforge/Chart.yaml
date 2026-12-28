@@ -3,4 +3,4 @@ name: voxforge
 description: Compatibility alias for the Stypeless dictation studio chart
 type: application
 version: 1.0.0
-appVersion: "1.1.0"
+appVersion: "0.2.0"

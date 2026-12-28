@@ -2,13 +2,14 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:* http://localhost:*; media-src 'self' blob:; worker-src 'self' blob:;" />
     <title>Stypeless</title>
     <style>
       html, body { margin: 0; background: transparent; font-family: "Segoe UI", "PingFang TC", "Noto Sans", sans-serif; }
       .capsule {
         margin: 10px;
         padding: 12px 14px;
-        border-radius: 999px;
+        border-radius: 24px;
         background: rgba(12, 16, 22, 0.94);
         color: #eef3f8;
         border: 1px solid #2a3340;
@@ -21,6 +22,8 @@
       .muted { color: #93a0b0; font-size: 12px; }
       .badge { border-radius: 999px; padding: 2px 8px; background: #1c2430; font-size: 11px; }
       .live { color: #5ee0c5; }
+      .warm { color: #5ee0c5; }
+      .cold { color: #f0c36a; }
       canvas { width: 180px; height: 28px; }
     </style>
   </head>
@@ -32,6 +35,7 @@
           <span class="badge" id="lang">ZH</span>
           <span class="badge" id="tone">Slack</span>
           <span class="badge" id="mode">Local Free</span>
+          <span class="badge" id="warm">warming</span>
           <span class="muted" id="latency">— ms</span>
         </div>
         <div class="row">
@@ -47,14 +51,71 @@
       const langBadge = document.getElementById("lang");
       const toneBadge = document.getElementById("tone");
       const modeBadge = document.getElementById("mode");
+      const warmBadge = document.getElementById("warm");
       const latencyLabel = document.getElementById("latency");
       const canvas = document.getElementById("wave");
       const ctx = canvas.getContext("2d");
       let listening = false;
-      let recognition;
       let config = {};
+      let media;
+      let audioCtx;
+      let worklet;
+      let pcmChunks = [];
+      let progressiveTimer;
+      let lastPartial = "";
       const LANG = { auto: "AUTO", "zh-TW": "ZH", en: "EN", ja: "JA", vi: "VI" };
-      const SPEECH = { auto: "zh-TW", "zh-TW": "zh-TW", en: "en-US", ja: "ja-JP", vi: "vi-VN" };
+
+      function downsampleTo16k(input, inputRate) {
+        if (inputRate === 16000) return input;
+        const ratio = inputRate / 16000;
+        const length = Math.max(1, Math.floor(input.length / ratio));
+        const output = new Float32Array(length);
+        for (let i = 0; i < length; i += 1) {
+          const start = Math.floor(i * ratio);
+          const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+          let sum = 0;
+          let count = 0;
+          for (let j = start; j < end; j += 1) {
+            sum += input[j] || 0;
+            count += 1;
+          }
+          output[i] = count ? sum / count : input[start] || 0;
+        }
+        return output;
+      }
+
+      function encodeWav(chunks, inputRate) {
+        const merged = new Float32Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.length;
+        }
+        const samples = downsampleTo16k(merged, inputRate);
+        const buffer = new ArrayBuffer(44 + samples.length * 2);
+        const view = new DataView(buffer);
+        const write = (at, text) => { for (let i = 0; i < text.length; i += 1) view.setUint8(at + i, text.charCodeAt(i)); };
+        write(0, "RIFF");
+        view.setUint32(4, 36 + samples.length * 2, true);
+        write(8, "WAVE");
+        write(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, 16000, true);
+        view.setUint32(28, 32000, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        write(36, "data");
+        view.setUint32(40, samples.length * 2, true);
+        let at = 44;
+        for (let i = 0; i < samples.length; i += 1) {
+          const clipped = Math.max(-1, Math.min(1, samples[i] || 0));
+          view.setInt16(at, clipped < 0 ? clipped * 0x8000 : clipped * 0x7fff, true);
+          at += 2;
+        }
+        return new Uint8Array(buffer);
+      }
 
       function drawIdle() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -75,64 +136,123 @@
         langBadge.textContent = LANG[config.sourceLang] || "ZH";
         toneBadge.textContent = config.profile || "slack";
         modeBadge.textContent = config.mode === "cloud-turbo" ? "Cloud Turbo" : "Local Free";
+        applyWarmup(config.warmup);
       }
 
-      async function polish(text) {
-        const started = Date.now();
-        const response = await fetch(config.studioUrl + "/api/dictate", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            text,
-            sourceLang: config.sourceLang || "auto",
-            targetLang: config.translate ? config.targetLang : (config.sourceLang === "auto" ? undefined : config.sourceLang),
-            profile: config.profile || "slack",
-            translate: Boolean(config.translate),
-            mode: config.mode || "local-free",
-            useLlm: true,
-          }),
+      function applyWarmup(snapshot) {
+        if (!snapshot) return;
+        const warm = Boolean(snapshot.modelWarm);
+        warmBadge.textContent = warm ? "ASR warm" : snapshot.asr || "cold";
+        warmBadge.className = "badge " + (warm ? "warm" : "cold");
+      }
+
+      async function transcribePcm() {
+        if (!pcmChunks.length || !audioCtx) return { text: "", latencyMs: 0 };
+        const wav = encodeWav(pcmChunks, audioCtx.sampleRate);
+        const result = await window.stypeless.transcribe({
+          buffer: Array.from(wav),
+          mimeType: "audio/wav",
+          filename: "speech.wav",
+          language: config.sourceLang || "auto",
+          mode: config.mode || "local-free",
         });
-        const data = await response.json();
-        latencyLabel.textContent = `${Date.now() - started} ms`;
+        return {
+          text: result?.data?.text || "",
+          latencyMs: result?.data?.latencyMs || 0,
+          modelWarm: Boolean(result?.data?.modelWarm),
+        };
+      }
+
+      async function polish(text, telemetry) {
+        const result = await window.stypeless.dictate({
+          text,
+          sourceLang: config.sourceLang || "auto",
+          targetLang: config.translate ? config.targetLang : undefined,
+          profile: config.profile || "slack",
+          translate: Boolean(config.translate),
+          mode: config.mode || "local-free",
+          useLlm: true,
+          asrModel: config.asrModel,
+          llmModel: config.llmModel,
+          asrMs: telemetry.asrMs,
+          audioFinalizeMs: telemetry.audioFinalizeMs,
+        });
+        const data = result?.data || {};
         if (data.detectedLang) langBadge.textContent = LANG[data.detectedLang] || langBadge.textContent;
         if (data.mode) modeBadge.textContent = data.mode === "cloud-turbo" ? "Cloud Turbo" : data.mode === "rules" ? "Rules" : "Local Free";
-        return data.polished || text;
+        return data;
+      }
+
+      async function progressiveTick() {
+        if (!listening || !pcmChunks.length) return;
+        try {
+          const partial = await transcribePcm();
+          if (partial.text) {
+            lastPartial = partial.text;
+            status.textContent = partial.text.slice(0, 48);
+          }
+        } catch {
+          // keep recording even if a partial chunk fails
+        }
       }
 
       async function startListening() {
-        appLabel.textContent = await window.stypeless.detectActiveApp();
-        const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-        if (!Speech) {
-          status.textContent = "Web Speech unavailable";
-          return;
-        }
-        recognition = new Speech();
-        recognition.lang = SPEECH[config.sourceLang] || "zh-TW";
-        recognition.interimResults = false;
-        recognition.onresult = async (event) => {
-          const raw = event.results[0][0].transcript;
-          status.textContent = "Polishing…";
-          const polished = await polish(raw);
-          await window.stypeless.commitText(polished);
-          status.textContent = "Pasted into active app";
-          listening = false;
+        const detect = window.stypeless.detectActiveApp().then((name) => {
+          appLabel.textContent = name;
+        });
+        media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+        audioCtx = new AudioContext();
+        await audioCtx.audioWorklet.addModule("pcm-worklet.js");
+        const source = audioCtx.createMediaStreamSource(media);
+        worklet = new AudioWorkletNode(audioCtx, "pcm-capture");
+        pcmChunks = [];
+        lastPartial = "";
+        worklet.port.onmessage = (event) => {
+          pcmChunks.push(new Float32Array(event.data));
         };
-        recognition.start();
+        source.connect(worklet);
+        progressiveTimer = setInterval(progressiveTick, 2500);
         listening = true;
         status.textContent = "Listening…";
         status.classList.add("live");
+        detect.catch(() => undefined);
       }
 
-      function stopListening() {
-        recognition?.stop();
+      async function stopListening() {
+        const stopStarted = Date.now();
         listening = false;
         status.classList.remove("live");
+        clearInterval(progressiveTimer);
+        worklet?.disconnect();
+        media?.getTracks().forEach((track) => track.stop());
+        const audioFinalizeMs = Date.now() - stopStarted;
+        status.textContent = "Transcribing…";
+        const asr = await transcribePcm();
+        await audioCtx?.close().catch(() => undefined);
+        const raw = asr.text || lastPartial;
+        if (!raw) {
+          status.textContent = "No transcript";
+          return;
+        }
+        status.textContent = "Polishing…";
+        const data = await polish(raw, { asrMs: asr.latencyMs, audioFinalizeMs });
+        const paste = await window.stypeless.commitText(data.polished || raw);
+        const totalStopToPasteMs = Date.now() - stopStarted;
+        latencyLabel.textContent = `${totalStopToPasteMs} ms`;
+        console.log("stypeless-latency", {
+          modelWarm: Boolean(asr.modelWarm),
+          audioFinalizeMs,
+          asrMs: asr.latencyMs,
+          llmMs: data.telemetry?.llmMs || 0,
+          pasteMs: paste?.pasteMs || 0,
+          totalStopToPasteMs,
+        });
+        status.textContent = paste?.ok ? "Pasted into active app" : `Paste failed: ${paste?.error || "unknown"}`;
       }
 
       async function toggle() {
         if (listening) {
-          stopListening();
-          status.textContent = "Stopped";
+          await stopListening();
           return;
         }
         await startListening();
@@ -140,6 +260,9 @@
 
       window.stypeless.getConfig().then(applyConfig);
       window.stypeless.onConfig(applyConfig);
+      window.stypeless.getWarmup().then(applyWarmup);
+      window.stypeless.onWarmup(applyWarmup);
+      window.stypeless.warmup().then(applyWarmup);
       window.stypeless.onToggle(() => toggle());
       window.stypeless.onPtt(() => toggle());
     </script>

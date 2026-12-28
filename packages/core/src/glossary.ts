@@ -72,6 +72,19 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const glossaryRegexCache = new Map<string, RegExp>();
+
+function glossaryRegex(variant: string): RegExp {
+  const cached = glossaryRegexCache.get(variant);
+  if (cached) {
+    cached.lastIndex = 0;
+    return cached;
+  }
+  const compiled = new RegExp(escapeRegExp(variant), "gi");
+  glossaryRegexCache.set(variant, compiled);
+  return compiled;
+}
+
 export function glossaryPromptHints(terms: GlossaryTerm[]): string {
   return terms
     .map((term) => [term.term, ...(term.aliases ?? []), ...(term.phonetic ?? [])].join(" / "))
@@ -92,7 +105,7 @@ export function applyGlossary(
       .filter(Boolean)
       .sort((a, b) => b.length - a.length);
     for (const variant of variants) {
-      const re = new RegExp(escapeRegExp(variant), "gi");
+      const re = glossaryRegex(variant);
       next = next.replace(re, (match) => {
         if (match === term.term) return match;
         hits += 1;

@@ -5,7 +5,7 @@ import { useApp } from "@/components/Providers";
 
 export default function AdminPage() {
   const { tr, viewer } = useApp();
-  const [policies, setPolicies] = useState({ zeroDataRetention: false, piiRedaction: true, localOnly: false });
+  const [policies, setPolicies] = useState({ zeroDataRetention: false, piiRedaction: false, localOnly: false });
   const [preview, setPreview] = useState("Contact ada@example.com or 0912-345-678, id A123456789");
   const [redacted, setRedacted] = useState("");
   const [sso, setSso] = useState({ oidcIssuer: "", oidcClientId: "", samlMetadataUrl: "", scimEnabled: false });

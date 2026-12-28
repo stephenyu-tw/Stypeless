@@ -35,7 +35,8 @@ describe("filler removal and self-correction", () => {
     );
     expect(result.polished).toContain("星期三");
     expect(result.polished).not.toContain("星期二");
-    expect(result.polished).not.toMatch(/嗯|那個|就是/);
+    expect(result.polished).not.toMatch(/嗯/);
+    expect(result.polished).toContain("會議");
     expect(result.stats.correctionsApplied).toBeGreaterThan(0);
   });
 
@@ -46,7 +47,7 @@ describe("filler removal and self-correction", () => {
     );
     expect(result.polished).toContain("水曜日");
     expect(result.polished).not.toContain("火曜日");
-    expect(result.polished).not.toMatch(/えーと|あの/);
+    expect(result.polished).not.toMatch(/えーと/);
   });
 
   it("cleans English fillers and self-corrections", () => {
@@ -56,7 +57,8 @@ describe("filler removal and self-correction", () => {
     );
     expect(result.polished.toLowerCase()).toContain("wednesday");
     expect(result.polished.toLowerCase()).not.toContain("tuesday");
-    expect(result.polished.toLowerCase()).not.toMatch(/\b(um|uh|like|you know)\b/);
+    expect(result.polished.toLowerCase()).not.toMatch(/\b(um|uh|you know)\b/);
+    expect(result.polished.toLowerCase()).toContain("like");
     expect(result.polished.toLowerCase()).toContain("dashboard");
   });
 

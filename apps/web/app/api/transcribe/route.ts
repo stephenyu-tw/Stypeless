@@ -6,7 +6,7 @@ import type { InferenceMode, SourceLang } from "@stypeless/core";
 export async function POST(request: Request) {
   const viewer = await requireViewer(request);
   if (viewer instanceof Response) return viewer;
-  const limited = await enforceRateLimit(viewer.sub, "dictate", 40);
+  const limited = await enforceRateLimit(viewer.sub, "transcribe", 240);
   if (limited) return limited;
 
   const form = await request.formData().catch(() => null);
@@ -18,5 +18,11 @@ export async function POST(request: Request) {
   const mode = (String(form?.get("mode") ?? "auto") as InferenceMode | "auto") || "auto";
   const result = await transcribeAudio(file, language, mode);
   if (!result.text) return json({ error: "asr_unavailable", ...result }, 503);
-  return json(result);
+  return json({
+    ...result,
+    telemetry: {
+      modelWarm: result.modelWarm,
+      asrMs: result.latencyMs,
+    },
+  });
 }

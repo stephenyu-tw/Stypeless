@@ -49,6 +49,10 @@ if command -v ollama >/dev/null 2>&1; then
   fi
   echo "Pulling $LLM_MODEL ..."
   ollama pull "$LLM_MODEL"
+  echo "Warming Ollama model with keep_alive..."
+  curl -fsS http://127.0.0.1:11434/api/generate \
+    -H "content-type: application/json" \
+    -d "{\"model\":\"$LLM_MODEL\",\"prompt\":\" \",\"stream\":false,\"keep_alive\":\"60m\"}" >/dev/null || true
   if (( RAM >= 8 )); then
     echo "Optional Japanese keigo specialist: ollama pull qwen3-swallow:8b"
   fi
@@ -80,10 +84,16 @@ Language specialists:
   Vietnamese: g-group-ai-lab/gipformer-65M-rnnt or vinai/PhoWhisper-large
   Japanese:   Fun-ASR-Nano-Multilingual
 
+4) Built-in warm ASR daemon (loads at process start, default port 8178)
+     STYLELESS_ASR_STUB=1 node scripts/local-asr-server.mjs
+     # Drop STYLELESS_ASR_STUB when whisper.cpp / a real model is installed.
+
 Then start the studio:
   cd "$ROOT"
   npm install
+  npm run asr:local &
   npm run dev
+  npm run bench          # cold vs warm latency for ZH/EN/JA/VI
 
 Environment defaults:
   LOCAL_QWEN_ASR_URL=http://127.0.0.1:8000/v1/audio/transcriptions

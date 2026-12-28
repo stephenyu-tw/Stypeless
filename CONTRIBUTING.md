@@ -25,8 +25,9 @@ The web studio starts at `http://127.0.0.1:3000`.
 
 1. Keep changes focused and typed.
 2. Add or update tests for pipeline, PII, glossary, Vietnamese cleanup, provider routing, or API behavior.
-3. Run `npm test` and `npm run build` before opening a PR.
-4. Do not commit secrets, production database URLs, or real personal data.
+3. Run `npm run version:check`, `npm test`, `npm run lint`, and `npm run build` before opening a PR.
+4. Keep versions aligned with [docs/RELEASE.md](docs/RELEASE.md) and update `CHANGELOG.md` for user-facing changes.
+5. Do not commit secrets, production database URLs, or real personal data.
 
 ## Code style
 

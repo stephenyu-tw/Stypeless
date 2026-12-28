@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TARGET="${1:-}"
+if [[ -z "$TARGET" ]]; then
+  echo "usage: verify-mac-signature.sh /path/to/Stypeless.app|file.dmg|file.zip" >&2
+  exit 2
+fi
+
+WORKDIR=""
+cleanup() {
+  if [[ -n "$WORKDIR" && -d "$WORKDIR" ]]; then
+    if [[ -n "${MOUNT_POINT:-}" && -d "${MOUNT_POINT}" ]]; then
+      hdiutil detach "$MOUNT_POINT" -quiet || true
+    fi
+    rm -rf "$WORKDIR"
+  fi
+}
+trap cleanup EXIT
+
+resolve_app() {
+  local input="$1"
+  if [[ -d "$input" && "$input" == *.app ]]; then
+    APP_PATH="$input"
+    return
+  fi
+  WORKDIR="$(mktemp -d)"
+  if [[ "$input" == *.dmg ]]; then
+    MOUNT_POINT="$WORKDIR/mnt"
+    mkdir -p "$MOUNT_POINT"
+    hdiutil attach "$input" -nobrowse -readonly -mountpoint "$MOUNT_POINT" >/dev/null
+    APP_PATH="$(find "$MOUNT_POINT" -maxdepth 2 -name 'Stypeless.app' -print -quit)"
+  elif [[ "$input" == *.zip ]]; then
+    unzip -q "$input" -d "$WORKDIR/unzipped"
+    APP_PATH="$(find "$WORKDIR/unzipped" -maxdepth 3 -name 'Stypeless.app' -print -quit)"
+  else
+    echo "unsupported artifact: $input" >&2
+    exit 1
+  fi
+  if [[ -z "${APP_PATH:-}" || ! -d "$APP_PATH" ]]; then
+    echo "Stypeless.app not found inside $input" >&2
+    exit 1
+  fi
+}
+
+resolve_app "$TARGET"
+
+echo "== codesign --verify --deep --strict =="
+codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+
+echo "== codesign -dv --verbose=4 =="
+DETAILS="$(codesign -dv --verbose=4 "$APP_PATH" 2>&1 || true)"
+echo "$DETAILS"
+
+if [[ ! -f "$APP_PATH/Contents/_CodeResources" && ! -f "$APP_PATH/Contents/CodeResources" ]]; then
+  echo "Contents/_CodeResources is missing" >&2
+  exit 1
+fi
+if grep -q "Sealed Resources=none" <<<"$DETAILS"; then
+  echo "sealed resources are missing" >&2
+  exit 1
+fi
+if grep -q "Info.plist=not bound" <<<"$DETAILS"; then
+  echo "Info.plist is not bound" >&2
+  exit 1
+fi
+if grep -q "linker-signed" <<<"$DETAILS"; then
+  echo "bundle still has a linker-signed Electron signature" >&2
+  exit 1
+fi
+if grep -q "Identifier=Electron$" <<<"$DETAILS"; then
+  echo "bundle identifier is still Electron" >&2
+  exit 1
+fi
+if ! grep -q "Identifier=app.stypeless.desktop" <<<"$DETAILS"; then
+  echo "expected Identifier=app.stypeless.desktop" >&2
+  exit 1
+fi
+
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")"
+if [[ "$BUNDLE_ID" != "app.stypeless.desktop" ]]; then
+  echo "CFBundleIdentifier is $BUNDLE_ID" >&2
+  exit 1
+fi
+
+echo "== nested Mach-O signatures =="
+while IFS= read -r -d '' macho; do
+  if file "$macho" | grep -q "Mach-O"; then
+    codesign --verify --strict "$macho"
+  fi
+done < <(find "$APP_PATH/Contents" -type f -print0)
+
+if [[ "${REQUIRE_GATEKEEPER:-}" == "1" ]]; then
+  echo "== spctl --assess --type execute =="
+  spctl --assess --type execute -vv "$APP_PATH"
+  echo "== stapler validate =="
+  xcrun stapler validate "$APP_PATH"
+  if [[ "$TARGET" == *.dmg ]]; then
+    spctl --assess --type open --context context:primary-signature -vv "$TARGET"
+    xcrun stapler validate "$TARGET" || true
+  fi
+fi
+
+echo "macOS signature verification passed for $TARGET"

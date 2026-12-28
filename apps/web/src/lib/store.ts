@@ -28,7 +28,7 @@ export async function getPolicies(): Promise<Policies> {
   const row = rows[0];
   return {
     zeroDataRetention: Boolean(row?.zero_data_retention),
-    piiRedaction: row?.pii_redaction !== false,
+    piiRedaction: Boolean(row?.pii_redaction),
     localOnly: Boolean(row?.local_only),
     defaultKeigo: row?.default_keigo ?? "polite",
     defaultProfile: row?.default_profile ?? "slack",

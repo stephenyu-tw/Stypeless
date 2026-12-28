@@ -67,7 +67,13 @@ npm run dist -w @stypeless/desktop
 
 Default toggle: `Ctrl/Cmd+Shift+Space`. Push-to-talk: `Alt+Space` / `Option+Space`.
 
-macOS builds include microphone entitlements and hardened runtime. Signing/notarization runs only when Apple secrets are present.
+macOS builds include the Stypeless icon, microphone entitlements, and Hardened Runtime. Unsigned CI/local builds are ad-hoc sealed so `codesign --verify --deep --strict` succeeds. Developer ID signing, `notarytool` notarization, and stapling run when Apple secrets are present. See [docs/RELEASE.md](docs/RELEASE.md).
+
+```bash
+npm run asr:local     # keep local ASR warm on :8178
+npm run bench         # cold vs warm latency harness
+npm run version:check
+```
 
 ## Backward compatibility
 

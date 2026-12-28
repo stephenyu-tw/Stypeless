@@ -11,7 +11,7 @@ const VI_WORDS =
 
 export function detectLanguage(text: string, hint: SourceLang = "auto"): Lang {
   if (hint !== "auto") return hint;
-  const sample = text.trim();
+  const sample = text.normalize("NFC").trim();
   if (!sample) return "zh-TW";
 
   let ja = 0;

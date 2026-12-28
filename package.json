@@ -1,6 +1,6 @@
 {
   "name": "stypeless",
-  "version": "1.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Stypeless — local-first 4-language voice input and AI dictation for zh-TW, English, Japanese, and Vietnamese.",
   "license": "MIT",
@@ -10,11 +10,14 @@
   ],
   "scripts": {
     "dev": "npm run dev -w @stypeless/web",
-    "build": "npm run build -w @stypeless/core && npm run build -w @stypeless/web && npm run validate -w @stypeless/desktop",
-    "test": "npm run test -w @stypeless/core && npm run test -w @stypeless/web && npm run test -w @stypeless/desktop",
-    "lint": "npm run lint -w @stypeless/core && npm run lint -w @stypeless/web",
+    "build": "npm run version:check && npm run build -w @stypeless/core && npm run build -w @stypeless/web && npm run validate -w @stypeless/desktop",
+    "test": "npm run version:check && npm run test -w @stypeless/core && npm run test -w @stypeless/web && npm run test -w @stypeless/desktop && node --test scripts/tests/*.test.mjs",
+    "lint": "npm run lint -w @stypeless/core && npm run lint -w @stypeless/web && npm run lint -w @stypeless/desktop",
     "typecheck": "npm run typecheck -w @stypeless/core && npm run typecheck -w @stypeless/web",
-    "setup:local": "bash scripts/setup-local.sh"
+    "setup:local": "bash scripts/setup-local.sh",
+    "asr:local": "node scripts/local-asr-server.mjs",
+    "bench": "node scripts/bench-latency.mjs",
+    "version:check": "node scripts/check-version.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -1,6 +1,6 @@
 {
   "name": "@stypeless/desktop",
-  "version": "1.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "description": "Stypeless desktop companion for global-hotkey dictation on macOS and Windows.",
@@ -11,27 +11,42 @@
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
     "validate": "node scripts/validate-packaging.mjs",
-    "test": "node scripts/validate-packaging.mjs"
+    "test": "node scripts/validate-packaging.mjs && node --test tests/*.test.js",
+    "lint": "node --check src/main.js && node --check src/preload.js && node --check scripts/notarize.js && node --check scripts/after-pack.js && node --check scripts/mac-sign.js"
   },
   "build": {
     "appId": "app.stypeless.desktop",
     "productName": "Stypeless",
     "copyright": "Copyright © 2026 Stypeless contributors",
-    "directories": { "output": "release" },
-    "files": ["src/**/*", "package.json", "entitlements.mac.plist"],
+    "directories": { "output": "release", "buildResources": "build" },
+    "files": ["src/**/*", "package.json", "entitlements.mac.plist", "build/icon.png"],
+    "extraResources": [
+      { "from": "../../scripts/local-asr-server.mjs", "to": "scripts/local-asr-server.mjs" },
+      { "from": "../../scripts/lib/silent-wav.mjs", "to": "scripts/lib/silent-wav.mjs" },
+      { "from": "../../packages/core/dist", "to": "core" }
+    ],
     "asar": true,
     "electronVersion": "35.7.5",
     "npmRebuild": false,
+    "forceCodeSigning": false,
+    "afterPack": "scripts/after-pack.js",
     "afterSign": "scripts/notarize.js",
+    "icon": "build/icon.png",
     "mac": {
       "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
+      "notarize": false,
       "entitlements": "entitlements.mac.plist",
       "entitlementsInherit": "entitlements.mac.plist",
+      "artifactName": "Stypeless-${version}-${arch}.${ext}",
       "extendInfo": {
+        "CFBundleDisplayName": "Stypeless",
+        "CFBundleName": "Stypeless",
         "NSMicrophoneUsageDescription": "Stypeless needs the microphone for local dictation.",
-        "NSAppleEventsUsageDescription": "Stypeless pastes polished text into the previously focused app."
+        "NSAppleEventsUsageDescription": "Stypeless pastes polished text into the previously focused app.",
+        "NSAccessibilityUsageDescription": "Stypeless uses Accessibility to paste dictated text into the active app."
       },
       "target": [
         { "target": "dmg", "arch": ["arm64", "x64"] },
@@ -39,9 +54,11 @@
       ]
     },
     "dmg": {
-      "artifactName": "Stypeless-${version}-${arch}.${ext}"
+      "artifactName": "Stypeless-${version}-${arch}.${ext}",
+      "icon": "build/icon.icns"
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         { "target": "nsis", "arch": ["x64"] },
         { "target": "portable", "arch": ["x64"] }
@@ -56,9 +73,10 @@
     "portable": {
       "artifactName": "Stypeless-Portable-${version}-${arch}.${ext}"
     },
-    "linux": { "target": ["AppImage"], "category": "Utility" }
+    "linux": { "target": ["AppImage"], "category": "Utility", "icon": "build/icon.png" }
   },
   "devDependencies": {
+    "@electron/notarize": "^2.5.0",
     "electron": "35.7.5",
     "electron-builder": "^25.1.8"
   }

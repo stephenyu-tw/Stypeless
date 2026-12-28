@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             artifact: stypeless-macos
             files: |
               apps/desktop/release/*.dmg

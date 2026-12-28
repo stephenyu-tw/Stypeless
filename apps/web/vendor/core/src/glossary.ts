@@ -39,11 +39,32 @@ export const DEFAULT_GLOSSARY: GlossaryTerm[] = [
     locale: "any",
   },
   {
-    term: "VoxForge",
-    aliases: ["vox forge", "Vox Forge"],
+    term: "Stypeless",
+    aliases: ["stypeless", "Stype less", "VoxForge", "vox forge", "Vox Forge"],
     definition: "This product",
     scope: "organization",
     locale: "any",
+  },
+  {
+    term: "Knowledge Satellite",
+    aliases: ["knowledge satellite"],
+    definition: "English alias for 知識衛星",
+    scope: "organization",
+    locale: "any",
+  },
+  {
+    term: "PhoWhisper",
+    aliases: ["pho whisper", "Pho Whisper"],
+    definition: "Vietnamese Whisper ASR family",
+    scope: "organization",
+    locale: "vi",
+  },
+  {
+    term: "Gipformer",
+    aliases: ["gip former", "Gip Former"],
+    definition: "Compact Vietnamese RNNT ASR model",
+    scope: "organization",
+    locale: "vi",
   },
 ];
 

@@ -50,7 +50,7 @@ export async function GET(request: Request) {
     seats,
     typelessProMonthly: seats * 30,
     typelessUltraMonthly: seats * 200,
-    voxforgeMonthly: 0,
+    stypelessMonthly: 0,
     savingsVsPro: seats * 30,
     savingsVsUltra: seats * 200,
   });

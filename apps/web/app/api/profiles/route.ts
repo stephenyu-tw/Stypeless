@@ -1,4 +1,4 @@
-import { PROFILES } from "@voxforge/core";
+import { PROFILES } from "@stypeless/core";
 import { json, requireViewer } from "@/lib/session";
 
 export async function GET(request: Request) {

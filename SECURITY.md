@@ -19,7 +19,7 @@ We aim to acknowledge reports within 5 business days.
 
 ## Security design notes
 
-- Published VoxForge web deployments use the host identity gate. The app does not implement its own password login.
+- Published Stypeless web deployments use the host identity gate. The app does not implement its own password login.
 - API routes that read or write tenant data require a verified viewer.
 - PII redaction runs before optional external LLM calls and before audit detail is stored when enabled.
 - Zero-data-retention mode skips persisting raw audio and transcripts.

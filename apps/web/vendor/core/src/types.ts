@@ -1,8 +1,11 @@
-export type Lang = "zh-TW" | "ja" | "en";
+export type Lang = "zh-TW" | "ja" | "en" | "vi";
 export type SourceLang = Lang | "auto";
 export type KeigoLevel = "casual" | "polite" | "business";
+export type VietnameseRegister = "colleague" | "formal";
 export type ProfileId = "slack" | "email" | "notion" | "vscode" | "line" | "custom";
 export type GlossaryScope = "personal" | "organization";
+export type InferenceMode = "local-free" | "cloud-turbo" | "rules";
+export type HardwareTier = "laptop" | "workstation" | "flagship";
 
 export interface GlossaryTerm {
   id?: string;
@@ -29,6 +32,7 @@ export interface PipelineOptions {
   sourceLang?: SourceLang;
   targetLang?: Lang;
   keigo?: KeigoLevel;
+  vietnameseRegister?: VietnameseRegister;
   profile?: ProfileId;
   customProfile?: Partial<ProfileRules>;
   glossary?: GlossaryTerm[];
@@ -38,6 +42,7 @@ export interface PipelineOptions {
   removeFillers?: boolean;
   resolveCorrections?: boolean;
   normalizeZhTw?: boolean;
+  normalizeVietnamese?: boolean;
 }
 
 export interface StageTrace {
@@ -49,7 +54,17 @@ export interface StageTrace {
   notes?: string[];
 }
 
-export type ChangeKind = "filler" | "correction" | "pii" | "glossary" | "normalize" | "structure" | "translate" | "keigo" | "profile";
+export type ChangeKind =
+  | "filler"
+  | "correction"
+  | "pii"
+  | "glossary"
+  | "normalize"
+  | "structure"
+  | "translate"
+  | "keigo"
+  | "register"
+  | "profile";
 
 export interface TextChange {
   kind: ChangeKind;
@@ -88,6 +103,7 @@ export interface SampleScenario {
   lang: Lang;
   profile: ProfileId;
   keigo?: KeigoLevel;
+  vietnameseRegister?: VietnameseRegister;
   raw: string;
   expectedHighlights: string[];
   translationTargets?: Partial<Record<Lang, string>>;
@@ -105,4 +121,20 @@ export interface DiffToken {
   type: "equal" | "removed" | "added" | "changed";
   text: string;
   kind?: ChangeKind;
+}
+
+export interface ModelPreset {
+  id: string;
+  name: string;
+  kind: "asr" | "llm";
+  role: "default" | "lightweight" | "specialist" | "fallback" | "laptop" | "flagship";
+  license: "Apache-2.0";
+  languages: Array<Lang | "auto">;
+  runtime: string;
+  ollamaTag?: string;
+  huggingFaceId?: string;
+  mlxId?: string;
+  endpointHint?: string;
+  ramGbMin: number;
+  notes: string;
 }

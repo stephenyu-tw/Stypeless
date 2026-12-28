@@ -1,4 +1,4 @@
-import { buildDiff, rewriteSelection, type Lang, type ProfileId } from "@voxforge/core";
+import { buildDiff, rewriteSelection, type Lang, type ProfileId } from "@stypeless/core";
 import { json, requireViewer } from "@/lib/session";
 import { enforceRateLimit } from "@/lib/rate-limit";
 import { getPolicies, listGlossary, writeAudit } from "@/lib/store";

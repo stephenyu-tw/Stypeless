@@ -96,6 +96,12 @@ export function applyProfile(
   if (profile.id === "email" && lang === "en" && !/^(hi|hello|dear)\b/i.test(next)) {
     next = `Hi,\n\n${next}\n\nThanks.`;
   }
+  if (profile.id === "email" && lang === "vi" && !/^(kính gửi|thưa|dear)\b/i.test(next)) {
+    next = `Kính gửi anh/chị,\n\n${next}\n\nTrân trọng.`;
+  }
+  if ((profile.id === "slack" || profile.id === "line") && lang === "vi") {
+    next = next.replace(/^(kính gửi[^,\n]*,\s*)/i, "").replace(/\n*trân trọng\.?$/i, "").trim();
+  }
 
   const changes: TextChange[] = [];
   if (next !== original) {

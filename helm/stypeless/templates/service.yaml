@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: stypeless-web
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app: stypeless-web
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: 3000

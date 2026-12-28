@@ -1,19 +1,20 @@
 {
-  "name": "voxforge",
-  "version": "1.0.0",
+  "name": "stypeless",
+  "version": "1.1.0",
   "private": true,
-  "description": "VoxForge — open-source enterprise multilingual voice input and AI dictation for zh-TW, Japanese, and English.",
+  "description": "Stypeless — local-first 4-language voice input and AI dictation for zh-TW, English, Japanese, and Vietnamese.",
   "license": "MIT",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "scripts": {
-    "dev": "npm run dev -w @voxforge/web",
-    "build": "npm run build -w @voxforge/core && npm run build -w @voxforge/web",
-    "test": "npm run test -w @voxforge/core && npm run test -w @voxforge/web",
-    "lint": "npm run lint -w @voxforge/core && npm run lint -w @voxforge/web",
-    "typecheck": "npm run typecheck -w @voxforge/core && npm run typecheck -w @voxforge/web"
+    "dev": "npm run dev -w @stypeless/web",
+    "build": "npm run build -w @stypeless/core && npm run build -w @stypeless/web && npm run validate -w @stypeless/desktop",
+    "test": "npm run test -w @stypeless/core && npm run test -w @stypeless/web && npm run test -w @stypeless/desktop",
+    "lint": "npm run lint -w @stypeless/core && npm run lint -w @stypeless/web",
+    "typecheck": "npm run typecheck -w @stypeless/core && npm run typecheck -w @stypeless/web",
+    "setup:local": "bash scripts/setup-local.sh"
   },
   "engines": {
     "node": ">=20"

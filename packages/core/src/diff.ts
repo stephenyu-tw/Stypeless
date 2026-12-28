@@ -45,6 +45,23 @@ function tokenize(text: string): string[] {
   return text.split(/(\s+|[\u4e00-\u9fff]|[\u3040-\u30ff])/).filter((part) => part.length > 0);
 }
 
+export function formatDiffTokens(tokens: DiffToken[]): DiffToken[] {
+  const formatted: DiffToken[] = [];
+  for (const token of tokens) {
+    const last = formatted[formatted.length - 1];
+    if (
+      last &&
+      last.type !== token.type &&
+      /\S$/.test(last.text) &&
+      /^\S/.test(token.text)
+    ) {
+      formatted.push({ type: "equal", text: " " });
+    }
+    formatted.push({ ...token });
+  }
+  return formatted;
+}
+
 function push(tokens: DiffToken[], token: DiffToken) {
   const last = tokens[tokens.length - 1];
   if (last && last.type === token.type && last.kind === token.kind) {

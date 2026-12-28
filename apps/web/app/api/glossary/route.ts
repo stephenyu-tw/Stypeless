@@ -1,4 +1,4 @@
-import type { GlossaryTerm } from "@voxforge/core";
+import type { GlossaryTerm } from "@stypeless/core";
 import { json, requireRole, requireViewer } from "@/lib/session";
 import { deleteGlossaryTerm, exportGlossaryFor, importGlossary, listGlossary, upsertGlossaryTerm, writeAudit } from "@/lib/store";
 
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     return new Response(body, {
       headers: {
         "content-type": format === "json" ? "application/json" : "text/csv",
-        "content-disposition": `attachment; filename="voxforge-glossary.${format}"`,
+        "content-disposition": `attachment; filename="stypeless-glossary.${format}"`,
         "cache-control": "private, no-store",
       },
     });

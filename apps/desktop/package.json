@@ -1,22 +1,56 @@
 {
-  "name": "@voxforge/desktop",
-  "version": "1.0.0",
+  "name": "@stypeless/desktop",
+  "version": "1.1.0",
   "private": true,
   "license": "MIT",
-  "description": "VoxForge desktop companion for global-hotkey dictation on macOS, Windows, and Linux.",
+  "description": "Stypeless desktop companion for global-hotkey dictation on macOS and Windows.",
   "main": "src/main.js",
+  "author": "Stypeless contributors",
   "scripts": {
     "start": "electron .",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder"
+    "dist": "electron-builder",
+    "validate": "node scripts/validate-packaging.mjs",
+    "test": "node scripts/validate-packaging.mjs"
   },
   "build": {
-    "appId": "org.voxforge.desktop",
-    "productName": "VoxForge",
+    "appId": "app.stypeless.desktop",
+    "productName": "Stypeless",
+    "copyright": "Copyright © 2026 Stypeless contributors",
     "directories": { "output": "release" },
-    "files": ["src/**/*", "package.json"],
-    "mac": { "target": ["dmg"], "category": "public.app-category.productivity" },
-    "win": { "target": ["nsis"] },
+    "files": ["src/**/*", "package.json", "entitlements.mac.plist"],
+    "asar": true,
+    "afterSign": "scripts/notarize.js",
+    "mac": {
+      "category": "public.app-category.productivity",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "entitlements.mac.plist",
+      "entitlementsInherit": "entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Stypeless needs the microphone for local dictation.",
+        "NSAppleEventsUsageDescription": "Stypeless pastes polished text into the previously focused app."
+      },
+      "target": [
+        { "target": "dmg", "arch": ["arm64", "x64"] },
+        { "target": "zip", "arch": ["arm64", "x64"] }
+      ]
+    },
+    "dmg": {
+      "artifactName": "Stypeless-${version}-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "artifactName": "Stypeless-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Stypeless"
+    },
     "linux": { "target": ["AppImage"], "category": "Utility" }
   },
   "devDependencies": {

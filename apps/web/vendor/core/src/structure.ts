@@ -17,6 +17,9 @@ export function structureText(
     .replace(/\b(?:first|firstly)[,:\s]+/gi, "\n1. ")
     .replace(/\b(?:second|secondly)[,:\s]+/gi, "\n2. ")
     .replace(/\b(?:third|finally)[,:\s]+/gi, "\n3. ")
+    .replace(/\b(?:thứ nhất|đầu tiên)[,:\s]+/gi, "\n1. ")
+    .replace(/\b(?:thứ hai|tiếp theo)[,:\s]+/gi, "\n2. ")
+    .replace(/\b(?:thứ ba|cuối cùng)[,:\s]+/gi, "\n3. ")
     .replace(/^\n/, "")
     .trim();
 
@@ -24,6 +27,10 @@ export function structureText(
     next = next.replace(/\bi\b/g, "I");
     next = next.replace(/(^|[.!?]\s+)([a-z])/g, (_, prefix: string, letter: string) => prefix + letter.toUpperCase());
     if (next) next = next[0].toUpperCase() + next.slice(1);
+  }
+  if (lang === "vi") {
+    next = next.replace(/(^|[.!?]\s+)(\p{Ll})/gu, (_, prefix: string, letter: string) => prefix + letter.toLocaleUpperCase("vi-VN"));
+    if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
   }
 
   const changes: TextChange[] = [];

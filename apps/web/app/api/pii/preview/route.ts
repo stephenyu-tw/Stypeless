@@ -1,4 +1,4 @@
-import { findPii, redactPii } from "@voxforge/core";
+import { findPii, redactPii } from "@stypeless/core";
 import { json, requireViewer } from "@/lib/session";
 
 export async function POST(request: Request) {

@@ -5,7 +5,7 @@ values
   ('seed-antigravity', null, 'organization', 'Antigravity', '["anti gravity","Anti Gravity"]', '[]', 'Partner engineering team name', 'any'),
   ('seed-funasr', null, 'organization', 'Fun-ASR-Nano', '["Fun ASR Nano"]', '[]', 'Compact FunASR model', 'any'),
   ('seed-sensevoice', null, 'organization', 'SenseVoiceSmall', '["SenseVoice Small"]', '[]', 'SenseVoice compact ASR model', 'any'),
-  ('seed-voxforge', null, 'organization', 'VoxForge', '["vox forge","Vox Forge"]', '[]', 'This product', 'any')
+  ('seed-stypeless', null, 'organization', 'Stypeless', '["stypeless","VoxForge","vox forge","Vox Forge"]', '[]', 'This product', 'any')
 on conflict (id) do nothing;
 
 insert into router_endpoints (id, name, kind, base_url, model, locality, enabled)

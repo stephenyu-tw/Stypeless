@@ -7,9 +7,11 @@ import { countWords, detectLanguage, estimateTiming } from "./language";
 import { normalizeSpokenNumbers } from "./numbers";
 import { redactPii } from "./pii";
 import { applyProfile, resolveProfile } from "./profiles";
+import { polishSystemPrompt } from "./prompts";
 import { structureText } from "./structure";
 import { translateText } from "./translate";
 import type { Lang, PipelineOptions, PipelineResult, StageTrace, TextChange } from "./types";
+import { applyVietnameseRegister, normalizeVietnamese, resolveVietnameseRegister } from "./vietnamese";
 import { normalizeZhTw } from "./zhtw";
 
 function now(): number {
@@ -39,6 +41,10 @@ function tidy(text: string, lang: Lang): string {
   if (lang === "en") {
     next = next.replace(/\bso\b/gi, "").replace(/\s{2,}/g, " ").trim();
     if (next) next = next[0].toUpperCase() + next.slice(1);
+  }
+  if (lang === "vi") {
+    next = next.normalize("NFC").replace(/\s{2,}/g, " ").trim();
+    if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
   }
   return next;
 }
@@ -103,6 +109,14 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
     });
   }
 
+  if (detectedLang === "vi" && options.normalizeVietnamese !== false) {
+    text = runStage("vietnamese", "Vietnamese diacritics", text, () => {
+      const result = normalizeVietnamese(text);
+      changes.push(...result.changes);
+      return result.text;
+    });
+  }
+
   if (detectedLang === "ja") {
     text = runStage("keigo", "Japanese keigo", text, () => {
       const result = applyKeigo(text, options.keigo ?? "polite");
@@ -133,9 +147,24 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
     if (targetLang === "ja") {
       text = runStage("keigo-target", "Target keigo", text, () => applyKeigo(text, options.keigo ?? "polite").text);
     }
+    if (targetLang === "vi") {
+      text = runStage("vi-target", "Target Vietnamese diacritics", text, () => normalizeVietnamese(text).text);
+    }
   }
 
   const profile = resolveProfile(options.profile ?? "slack", options.customProfile);
+  if (targetLang === "vi") {
+    text = runStage("vi-register", "Vietnamese register", text, () => {
+      const result = applyVietnameseRegister(
+        text,
+        resolveVietnameseRegister(profile.id, options.vietnameseRegister),
+        profile.id,
+      );
+      changes.push(...result.changes);
+      return result.text;
+    });
+  }
+
   text = runStage("profile", "App style profile", text, () => {
     const result = applyProfile(text, profile, targetLang);
     changes.push(...result.changes);
@@ -188,18 +217,20 @@ export function rewriteSelection(
   instruction: string,
   options: PipelineOptions = {},
 ): PipelineResult {
-  const wantsSummary = /summar|摘要|要約|總結/.test(instruction);
-  const wantsTranslate = /translat|翻譯|翻訳|翻成|譯成|英訳/.test(instruction);
-  const wantsBullets = /bullet|條列|箇条|\blist\b/.test(instruction);
-  const wantsFormal = /formal|正式|丁寧|敬語|polite/.test(instruction);
-  const wantsCasual = /casual|輕鬆|カジュアル/.test(instruction);
-  const target: Lang = /英|english|\ben\b/i.test(instruction)
-    ? "en"
-    : /日文|日本語|japan|\bja\b/i.test(instruction)
-      ? "ja"
-      : /中文|繁中|zh/i.test(instruction)
-        ? "zh-TW"
-        : (options.targetLang ?? "zh-TW");
+  const wantsSummary = /summar|摘要|要約|總結|tóm tắt/i.test(instruction);
+  const wantsTranslate = /translat|翻譯|翻訳|翻成|譯成|英訳|dịch/i.test(instruction);
+  const wantsBullets = /bullet|條列|箇条|\blist\b|gạch đầu dòng/i.test(instruction);
+  const wantsFormal = /formal|正式|丁寧|敬語|polite|trang trọng|kính gửi/i.test(instruction);
+  const wantsCasual = /casual|輕鬆|カジュアル|thân mật|anh\/chị\/em/i.test(instruction);
+  const target: Lang = /việt|vietnam|\bvi\b|tiếng việt/i.test(instruction)
+    ? "vi"
+    : /英|english|\ben\b/i.test(instruction)
+      ? "en"
+      : /日文|日本語|japan|\bja\b/i.test(instruction)
+        ? "ja"
+        : /中文|繁中|zh/i.test(instruction)
+          ? "zh-TW"
+          : (options.targetLang ?? "zh-TW");
 
   let next = selected;
   const cleaned = runPipeline(selected, {
@@ -217,7 +248,7 @@ export function rewriteSelection(
       .map((part) => part.trim())
       .filter(Boolean)
       .slice(0, 2)
-      .join(target === "en" ? ". " : "。");
+      .join(target === "en" || target === "vi" ? ". " : "。");
   }
 
   if (wantsBullets) {
@@ -235,10 +266,11 @@ export function rewriteSelection(
 
   const result = runPipeline(next, {
     ...options,
-    sourceLang: wantsTranslate ? cleaned.detectedLang : cleaned.detectedLang,
+    sourceLang: cleaned.detectedLang,
     targetLang: wantsTranslate ? target : cleaned.detectedLang,
     translate: wantsTranslate,
     keigo: wantsFormal ? "business" : wantsCasual ? "casual" : options.keigo,
+    vietnameseRegister: wantsFormal ? "formal" : wantsCasual ? "colleague" : options.vietnameseRegister,
     profile: wantsFormal ? "email" : wantsCasual ? "slack" : (options.profile ?? "notion"),
     structure: false,
   });
@@ -259,16 +291,4 @@ export function buildDiff(result: PipelineResult) {
   return diffTexts(result.raw, result.polished, result.changes);
 }
 
-export function polishSystemPrompt(options: PipelineOptions, glossaryHints: string): string {
-  return [
-    "You are VoxForge, an enterprise dictation editor.",
-    "Remove fillers, keep only the final self-corrected intent, and preserve code-switching.",
-    "Use Traditional Chinese (Taiwan) for zh-TW. Never emit Simplified Chinese.",
-    `Japanese register: ${options.keigo ?? "polite"}.`,
-    `Target language: ${options.targetLang ?? options.sourceLang ?? "auto"}.`,
-    glossaryHints ? `Glossary: ${glossaryHints}` : "",
-    "Return only the polished text.",
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
+export { polishSystemPrompt };

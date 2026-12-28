@@ -2,50 +2,67 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="utf-8" />
-    <title>VoxForge HUD</title>
+    <title>Stypeless</title>
     <style>
-      html, body { margin: 0; background: transparent; font-family: "Segoe UI", "PingFang TC", sans-serif; }
-      .hud {
-        margin: 12px;
-        padding: 16px;
-        border-radius: 18px;
-        background: rgba(12, 16, 22, 0.92);
+      html, body { margin: 0; background: transparent; font-family: "Segoe UI", "PingFang TC", "Noto Sans", sans-serif; }
+      .capsule {
+        margin: 10px;
+        padding: 12px 14px;
+        border-radius: 999px;
+        background: rgba(12, 16, 22, 0.94);
         color: #eef3f8;
         border: 1px solid #2a3340;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px 12px;
+        align-items: center;
       }
-      .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+      .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
       .muted { color: #93a0b0; font-size: 12px; }
-      canvas { width: 100%; height: 48px; }
-      button { border: 0; border-radius: 999px; padding: 8px 12px; background: #7c9cff; color: white; }
+      .badge { border-radius: 999px; padding: 2px 8px; background: #1c2430; font-size: 11px; }
+      .live { color: #5ee0c5; }
+      canvas { width: 180px; height: 28px; }
     </style>
   </head>
   <body>
-    <div class="hud">
-      <div class="row">
-        <strong>VoxForge</strong>
-        <span class="muted" id="app">Detecting app…</span>
+    <div class="capsule">
+      <div>
+        <div class="row">
+          <strong>Stypeless</strong>
+          <span class="badge" id="lang">ZH</span>
+          <span class="badge" id="tone">Slack</span>
+          <span class="badge" id="mode">Local Free</span>
+          <span class="muted" id="latency">— ms</span>
+        </div>
+        <div class="row">
+          <canvas id="wave" width="180" height="28"></canvas>
+          <span class="muted" id="status">Cmd/Ctrl+Shift+Space · Alt+Space</span>
+        </div>
       </div>
-      <canvas id="wave" width="380" height="48"></canvas>
-      <div class="row">
-        <span class="muted" id="status">Ctrl/Cmd+Shift+Space</span>
-        <button id="paste">Paste polished text</button>
-      </div>
+      <div class="muted" id="app">Detecting app…</div>
     </div>
     <script>
       const status = document.getElementById("status");
       const appLabel = document.getElementById("app");
+      const langBadge = document.getElementById("lang");
+      const toneBadge = document.getElementById("tone");
+      const modeBadge = document.getElementById("mode");
+      const latencyLabel = document.getElementById("latency");
       const canvas = document.getElementById("wave");
       const ctx = canvas.getContext("2d");
       let listening = false;
       let recognition;
+      let config = {};
+      const LANG = { auto: "AUTO", "zh-TW": "ZH", en: "EN", ja: "JA", vi: "VI" };
+      const SPEECH = { auto: "zh-TW", "zh-TW": "zh-TW", en: "en-US", ja: "ja-JP", vi: "vi-VN" };
 
       function drawIdle() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.strokeStyle = listening ? "#5ee0c5" : "#7c9cff";
         ctx.beginPath();
-        ctx.moveTo(0, 24);
-        for (let x = 0; x < canvas.width; x += 8) {
-          const y = 24 + Math.sin((Date.now() / 180) + x / 12) * (listening ? 12 : 2);
+        ctx.moveTo(0, 14);
+        for (let x = 0; x < canvas.width; x += 6) {
+          const y = 14 + Math.sin((Date.now() / 180) + x / 10) * (listening ? 8 : 2);
           ctx.lineTo(x, y);
         }
         ctx.stroke();
@@ -53,46 +70,78 @@
       }
       drawIdle();
 
+      function applyConfig(next) {
+        config = next || config;
+        langBadge.textContent = LANG[config.sourceLang] || "ZH";
+        toneBadge.textContent = config.profile || "slack";
+        modeBadge.textContent = config.mode === "cloud-turbo" ? "Cloud Turbo" : "Local Free";
+      }
+
       async function polish(text) {
-        const config = await window.voxforge.getConfig();
+        const started = Date.now();
         const response = await fetch(config.studioUrl + "/api/dictate", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text, sourceLang: "auto", targetLang: "zh-TW", profile: "slack" }),
+          body: JSON.stringify({
+            text,
+            sourceLang: config.sourceLang || "auto",
+            targetLang: config.translate ? config.targetLang : (config.sourceLang === "auto" ? undefined : config.sourceLang),
+            profile: config.profile || "slack",
+            translate: Boolean(config.translate),
+            mode: config.mode || "local-free",
+            useLlm: true,
+          }),
         });
         const data = await response.json();
+        latencyLabel.textContent = `${Date.now() - started} ms`;
+        if (data.detectedLang) langBadge.textContent = LANG[data.detectedLang] || langBadge.textContent;
+        if (data.mode) modeBadge.textContent = data.mode === "cloud-turbo" ? "Cloud Turbo" : data.mode === "rules" ? "Rules" : "Local Free";
         return data.polished || text;
       }
 
-      async function toggle() {
-        appLabel.textContent = await window.voxforge.detectActiveApp();
+      async function startListening() {
+        appLabel.textContent = await window.stypeless.detectActiveApp();
         const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!Speech) {
           status.textContent = "Web Speech unavailable";
           return;
         }
-        if (listening) {
-          recognition?.stop();
-          listening = false;
-          status.textContent = "Polishing…";
-          return;
-        }
         recognition = new Speech();
-        recognition.lang = "zh-TW";
+        recognition.lang = SPEECH[config.sourceLang] || "zh-TW";
         recognition.interimResults = false;
         recognition.onresult = async (event) => {
           const raw = event.results[0][0].transcript;
+          status.textContent = "Polishing…";
           const polished = await polish(raw);
-          await window.voxforge.commitText(polished);
+          await window.stypeless.commitText(polished);
           status.textContent = "Pasted into active app";
+          listening = false;
         };
         recognition.start();
         listening = true;
         status.textContent = "Listening…";
+        status.classList.add("live");
       }
 
-      window.voxforge.onToggle(() => toggle());
-      document.getElementById("paste").onclick = () => toggle();
+      function stopListening() {
+        recognition?.stop();
+        listening = false;
+        status.classList.remove("live");
+      }
+
+      async function toggle() {
+        if (listening) {
+          stopListening();
+          status.textContent = "Stopped";
+          return;
+        }
+        await startListening();
+      }
+
+      window.stypeless.getConfig().then(applyConfig);
+      window.stypeless.onConfig(applyConfig);
+      window.stypeless.onToggle(() => toggle());
+      window.stypeless.onPtt(() => toggle());
     </script>
   </body>
 </html>

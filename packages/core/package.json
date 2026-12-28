@@ -1,7 +1,7 @@
 {
-  "name": "@voxforge/core",
-  "version": "1.0.0",
-  "description": "Deterministic multilingual dictation cleanup, glossary, PII, and translation engine for VoxForge.",
+  "name": "@stypeless/core",
+  "version": "1.1.0",
+  "description": "Deterministic multilingual dictation cleanup, glossary, PII, translation, and local model catalog for Stypeless.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",

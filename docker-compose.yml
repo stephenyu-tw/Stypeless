@@ -6,7 +6,7 @@ services:
     ports:
       - "3000:3000"
     environment:
-      DATABASE_URL: postgres://voxforge:voxforge@db:5432/voxforge
+      DATABASE_URL: postgres://stypeless:stypeless@db:5432/stypeless
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GROQ_API_KEY: ${GROQ_API_KEY:-}
     depends_on:
@@ -15,38 +15,38 @@ services:
   db:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: voxforge
-      POSTGRES_PASSWORD: voxforge
-      POSTGRES_DB: voxforge
+      POSTGRES_USER: stypeless
+      POSTGRES_PASSWORD: stypeless
+      POSTGRES_DB: stypeless
     volumes:
-      - voxforge-db:/var/lib/postgresql/data
+      - stypeless-db:/var/lib/postgresql/data
     ports:
       - "5432:5432"
 
   qwen3-asr:
     profiles: ["qwen3"]
-    image: voxforge/qwen3-asr:local
+    image: stypeless/qwen3-asr:local
     ports:
       - "8000:8000"
     command: ["--model", "Qwen3-ASR-1.7B"]
 
   funasr-nano:
     profiles: ["funasr"]
-    image: voxforge/fun-asr-nano:local
+    image: stypeless/fun-asr-nano:local
     ports:
       - "8002:8000"
 
   whispercpp:
     profiles: ["whispercpp"]
-    image: voxforge/whispercpp:local
+    image: stypeless/whispercpp:local
     ports:
       - "8080:8080"
 
   vllm:
     profiles: ["vllm"]
-    image: voxforge/vllm:local
+    image: stypeless/vllm:local
     ports:
       - "8001:8000"
 
 volumes:
-  voxforge-db:
+  stypeless-db:

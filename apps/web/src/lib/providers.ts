@@ -1,0 +1,390 @@
+import {
+  DEFAULT_ASR_PRESET,
+  DEFAULT_LLM_PRESET,
+  FALLBACK_ASR_PRESET,
+  polishSystemPrompt,
+  recommendLocalModels,
+  specialistAsrFor,
+  translationSystemPrompt,
+  type InferenceMode,
+  type Lang,
+  type PipelineOptions,
+  type SourceLang,
+} from "@stypeless/core";
+
+export type ProviderStatus = "healthy" | "degraded" | "unreachable" | "unset";
+
+export interface ProviderProbe {
+  id: string;
+  name: string;
+  kind: "asr" | "llm" | "cloud";
+  url: string;
+  status: ProviderStatus;
+  latencyMs: number | null;
+  detail?: string;
+}
+
+export interface ProviderHealth {
+  mode: InferenceMode;
+  localAsr: ProviderProbe;
+  localLlm: ProviderProbe;
+  cloud: ProviderProbe;
+  fallbackBanner: string | null;
+  recommended: ReturnType<typeof recommendLocalModels>;
+}
+
+export interface RouteResult {
+  text: string;
+  used: boolean;
+  provider?: string;
+  mode: InferenceMode;
+  latencyMs: number;
+}
+
+const CLOUD_HOSTS = new Set(["api.openai.com", "api.groq.com", "api.anthropic.com"]);
+
+export function envUrl(name: string, fallback: string, legacy?: string): string {
+  return process.env[name]?.trim() || (legacy ? process.env[legacy]?.trim() : "") || fallback;
+}
+
+export function localAsrUrl(): string {
+  return envUrl("LOCAL_ASR_URL", "http://127.0.0.1:8178/v1/audio/transcriptions", "VOXFORGE_LOCAL_ASR_URL");
+}
+
+export function qwenAsrUrl(): string {
+  return envUrl("LOCAL_QWEN_ASR_URL", DEFAULT_ASR_PRESET.endpointHint ?? "http://127.0.0.1:8000/v1/audio/transcriptions");
+}
+
+export function ollamaUrl(): string {
+  return envUrl("OLLAMA_URL", "http://127.0.0.1:11434", "VOXFORGE_OLLAMA_URL").replace(/\/$/, "");
+}
+
+export function localLlmUrl(): string {
+  return envUrl("LOCAL_LLM_URL", "http://127.0.0.1:1234/v1", "VOXFORGE_LOCAL_LLM_URL").replace(/\/$/, "");
+}
+
+export function defaultLocalLlmModel(): string {
+  return process.env.LOCAL_LLM_MODEL?.trim() || DEFAULT_LLM_PRESET.ollamaTag || "qwen3:8b";
+}
+
+async function probe(url: string, timeoutMs = 1200): Promise<{ ok: boolean; latencyMs: number; status: number }> {
+  const started = Date.now();
+  try {
+    const response = await fetch(url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    return { ok: response.ok || response.status === 401 || response.status === 404 || response.status === 405, latencyMs: Date.now() - started, status: response.status };
+  } catch {
+    return { ok: false, latencyMs: Date.now() - started, status: 0 };
+  }
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+export async function probeLocalAsr(): Promise<ProviderProbe> {
+  const candidates = [
+    { id: "qwen3-asr", name: DEFAULT_ASR_PRESET.name, url: qwenAsrUrl() },
+    { id: "whispercpp", name: FALLBACK_ASR_PRESET.name, url: localAsrUrl() },
+  ];
+  for (const candidate of candidates) {
+    const healthUrl = candidate.url.includes("/audio/transcriptions")
+      ? `${originOf(candidate.url)}/v1/models`
+      : `${originOf(candidate.url)}/health`;
+    const result = await probe(healthUrl);
+    if (result.ok) {
+      return {
+        id: candidate.id,
+        name: candidate.name,
+        kind: "asr",
+        url: candidate.url,
+        status: result.latencyMs > 800 ? "degraded" : "healthy",
+        latencyMs: result.latencyMs,
+      };
+    }
+  }
+  return {
+    id: "local-asr",
+    name: "Local ASR",
+    kind: "asr",
+    url: qwenAsrUrl(),
+    status: "unreachable",
+    latencyMs: null,
+    detail: "Start Qwen3-ASR or whisper.cpp, or paste a Groq key.",
+  };
+}
+
+export async function probeLocalLlm(): Promise<ProviderProbe> {
+  const ollama = await probe(`${ollamaUrl()}/api/tags`);
+  if (ollama.ok) {
+    return {
+      id: "ollama",
+      name: "Ollama",
+      kind: "llm",
+      url: ollamaUrl(),
+      status: ollama.latencyMs > 800 ? "degraded" : "healthy",
+      latencyMs: ollama.latencyMs,
+    };
+  }
+  const local = await probe(`${localLlmUrl()}/models`);
+  if (local.ok) {
+    return {
+      id: "local-llm",
+      name: "OpenAI-compatible local LLM",
+      kind: "llm",
+      url: localLlmUrl(),
+      status: local.latencyMs > 800 ? "degraded" : "healthy",
+      latencyMs: local.latencyMs,
+    };
+  }
+  return {
+    id: "local-llm",
+    name: "Local LLM",
+    kind: "llm",
+    url: ollamaUrl(),
+    status: "unreachable",
+    latencyMs: null,
+    detail: "Start Ollama (`ollama serve`) or an LM Studio / llama.cpp server.",
+  };
+}
+
+export function cloudKeyState(): { groq: boolean; openai: boolean; anthropic: boolean } {
+  return {
+    groq: Boolean(process.env.GROQ_API_KEY?.trim()),
+    openai: Boolean(process.env.OPENAI_API_KEY?.trim()),
+    anthropic: Boolean(process.env.ANTHROPIC_API_KEY?.trim()),
+  };
+}
+
+export async function getProviderHealth(ramGb = 16): Promise<ProviderHealth> {
+  const [localAsr, localLlm] = await Promise.all([probeLocalAsr(), probeLocalLlm()]);
+  const keys = cloudKeyState();
+  const cloudReady = keys.groq || keys.openai || keys.anthropic;
+  const localReady = localAsr.status !== "unreachable" || localLlm.status !== "unreachable";
+  const mode: InferenceMode = localReady ? "local-free" : cloudReady ? "cloud-turbo" : "rules";
+  return {
+    mode,
+    localAsr,
+    localLlm,
+    cloud: {
+      id: "cloud",
+      name: keys.groq ? "Groq Turbo" : keys.openai ? "OpenAI" : keys.anthropic ? "Anthropic" : "Cloud Turbo",
+      kind: "cloud",
+      url: keys.groq ? "https://api.groq.com" : keys.openai ? "https://api.openai.com" : "https://api.anthropic.com",
+      status: cloudReady ? "healthy" : "unset",
+      latencyMs: null,
+    },
+    fallbackBanner:
+      mode === "rules"
+        ? "No local ASR/LLM server is running and no cloud key is set. Stypeless is using the built-in rule engine. Run scripts/setup-local.sh (or setup-local.ps1) or paste a Groq key."
+        : null,
+    recommended: recommendLocalModels(ramGb),
+  };
+}
+
+export async function transcribeAudio(
+  audio: Blob,
+  language: SourceLang = "auto",
+  mode: InferenceMode | "auto" = "auto",
+): Promise<{ text: string; provider: string; mode: InferenceMode; latencyMs: number }> {
+  const started = Date.now();
+  const lang = language === "auto" ? undefined : language;
+  const specialist = language !== "auto" ? specialistAsrFor(language) : undefined;
+
+  if (mode !== "cloud-turbo") {
+    const localTargets = [
+      specialist?.endpointHint,
+      qwenAsrUrl(),
+      localAsrUrl(),
+    ].filter(Boolean) as string[];
+    for (const endpoint of localTargets) {
+      const text = await postTranscription(endpoint, audio, lang);
+      if (text) {
+        return { text, provider: endpoint.includes("8178") ? "whisper.cpp" : "local-asr", mode: "local-free", latencyMs: Date.now() - started };
+      }
+    }
+  }
+
+  const groq = process.env.GROQ_API_KEY?.trim();
+  if (groq && mode !== "local-free") {
+    const text = await postTranscription("https://api.groq.com/openai/v1/audio/transcriptions", audio, lang, groq, "whisper-large-v3-turbo");
+    if (text) return { text, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started };
+  }
+  const openai = process.env.OPENAI_API_KEY?.trim();
+  if (openai && mode !== "local-free") {
+    const text = await postTranscription("https://api.openai.com/v1/audio/transcriptions", audio, lang, openai, "whisper-1");
+    if (text) return { text, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started };
+  }
+
+  return { text: "", provider: "none", mode: "rules", latencyMs: Date.now() - started };
+}
+
+async function postTranscription(
+  endpoint: string,
+  audio: Blob,
+  language?: string,
+  apiKey?: string,
+  model = "whisper-1",
+): Promise<string | null> {
+  try {
+    const form = new FormData();
+    form.set("file", audio, "speech.webm");
+    form.set("model", model);
+    if (language) form.set("language", language === "zh-TW" ? "zh" : language);
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json().catch(() => null)) as { text?: string } | null;
+    return data?.text?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function routePolish(
+  text: string,
+  options: PipelineOptions & { glossaryHints: string; localOnly: boolean; mode?: InferenceMode | "auto" },
+): Promise<RouteResult> {
+  const started = Date.now();
+  const requested = options.mode ?? "auto";
+
+  if (requested !== "cloud-turbo") {
+    const ollama = await chatOllama(text, options);
+    if (ollama) return { text: ollama, used: true, provider: "ollama", mode: "local-free", latencyMs: Date.now() - started };
+    const local = await chatOpenAiCompat(`${localLlmUrl()}/chat/completions`, "", defaultLocalLlmModel(), text, options, true);
+    if (local) return { text: local, used: true, provider: "local-llm", mode: "local-free", latencyMs: Date.now() - started };
+  }
+
+  if (!options.localOnly && requested !== "local-free") {
+    const groq = process.env.GROQ_API_KEY?.trim();
+    if (groq) {
+      const polished = await chatOpenAiCompat(
+        "https://api.groq.com/openai/v1/chat/completions",
+        groq,
+        process.env.GROQ_LLM_MODEL?.trim() || "llama-3.1-8b-instant",
+        text,
+        options,
+      );
+      if (polished) return { text: polished, used: true, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started };
+    }
+    const openai = process.env.OPENAI_API_KEY?.trim();
+    if (openai) {
+      const polished = await chatOpenAiCompat("https://api.openai.com/v1/chat/completions", openai, "gpt-4o-mini", text, options);
+      if (polished) return { text: polished, used: true, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started };
+    }
+    const anthropic = process.env.ANTHROPIC_API_KEY?.trim();
+    if (anthropic) {
+      const polished = await anthropicChat(anthropic, text, options);
+      if (polished) return { text: polished, used: true, provider: "anthropic", mode: "cloud-turbo", latencyMs: Date.now() - started };
+    }
+  }
+
+  return { text, used: false, provider: "rules", mode: "rules", latencyMs: Date.now() - started };
+}
+
+async function chatOllama(
+  text: string,
+  options: PipelineOptions & { glossaryHints: string },
+): Promise<string | null> {
+  try {
+    const response = await fetch(`${ollamaUrl()}/api/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: defaultLocalLlmModel(),
+        stream: false,
+        options: { temperature: 0.1 },
+        messages: [
+          { role: "system", content: systemFor(options) },
+          { role: "user", content: text.slice(0, 8000) },
+        ],
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { message?: { content?: string } };
+    return data.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function chatOpenAiCompat(
+  endpoint: string,
+  apiKey: string,
+  model: string,
+  text: string,
+  options: PipelineOptions & { glossaryHints: string },
+  allowLocal = false,
+): Promise<string | null> {
+  try {
+    const host = new URL(endpoint).hostname;
+    if (!allowLocal && !CLOUD_HOSTS.has(host)) return null;
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        messages: [
+          { role: "system", content: systemFor(options) },
+          { role: "user", content: text.slice(0, 8000) },
+        ],
+      }),
+      signal: AbortSignal.timeout(allowLocal ? 8000 : 12000),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    return data.choices?.[0]?.message?.content?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function anthropicChat(
+  apiKey: string,
+  text: string,
+  options: PipelineOptions & { glossaryHints: string },
+): Promise<string | null> {
+  try {
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-3-5-haiku-latest",
+        max_tokens: 1200,
+        system: systemFor(options),
+        messages: [{ role: "user", content: text.slice(0, 8000) }],
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { content?: Array<{ text?: string }> };
+    return data.content?.[0]?.text?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function systemFor(options: PipelineOptions & { glossaryHints: string }): string {
+  const translating = Boolean(options.translate && options.targetLang && options.sourceLang && options.targetLang !== options.sourceLang);
+  if (translating) {
+    return translationSystemPrompt((options.sourceLang === "auto" ? "zh-TW" : options.sourceLang) as Lang, options.targetLang as Lang);
+  }
+  return polishSystemPrompt(options, options.glossaryHints);
+}

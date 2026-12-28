@@ -1,15 +1,16 @@
-# VoxForge
+# Stypeless
 
-Open-source enterprise multilingual voice input and AI dictation for **Traditional Chinese (zh-TW)**, **Japanese**, and **English**, including CJK + English code-switching.
+Local-first ($0) enterprise voice input and AI dictation for **Traditional Chinese (`zh-TW`)**, **English (`en`)**, **Japanese (`ja`)**, and **Vietnamese (`vi`)**, including mixed code-switching.
 
-VoxForge is MIT-licensed and self-hostable. The web studio works with zero API keys through the browser Web Speech API and a deterministic cleanup engine. Optional OpenAI-compatible ASR and LLM backends can be plugged in for private or cloud inference.
+Stypeless is MIT-licensed and self-hostable. The default path uses on-device ASR + LLM servers. If those servers are offline and no cloud key is set, the deterministic rule engine still cleans transcripts and the UI shows a one-command setup banner.
 
-## Why VoxForge
+## Why Stypeless
 
-- First-class zh-TW normalization, Japanese keigo switching, and code-switching cleanup
+- First-class zh-TW Taiwan phrasing, Japanese keigo, Vietnamese diacritics/register, and EN business tone
 - Filler removal, self-correction, glossary enforcement, PII redaction, and per-app style profiles
-- Enterprise governance: roles, zero-data retention, local-only routing, audit logs, and cost comparison
-- Desktop companion for global-hotkey dictation into any app
+- Local-first model catalog: Qwen3-ASR-1.7B / 0.6B, language specialists, Ollama `qwen3:8b` or flagship MoE models
+- Optional Cloud Turbo with Groq, OpenAI, or Anthropic
+- Desktop companion with global hotkeys, floating capsule, and clipboard-safe paste-back
 - Docker Compose and Helm packaging for private deployment
 
 ## Quick start
@@ -22,44 +23,58 @@ npm run dev
 
 Open `http://127.0.0.1:3000`. Use a built-in sample if you do not have a microphone.
 
+### 100% local, $0 API cost
+
+```bash
+bash scripts/setup-local.sh          # macOS / Linux
+powershell -File scripts/setup-local.ps1   # Windows
+```
+
+The wizard detects RAM, pulls `qwen3:8b` on 8–16 GB machines or `qwen4:35b-a3b` on 24 GB+ machines, and prints the Qwen3-ASR / whisper.cpp commands.
+
+## Model catalog (Apache 2.0)
+
+| Role | Model |
+| --- | --- |
+| Default 4-language ASR | `Qwen3-ASR-1.7B` (`mlx-community/Qwen3-ASR-1.7B-8bit` on Apple Silicon) |
+| Lightweight ASR | `Qwen3-ASR-0.6B` |
+| Vietnamese specialists | `g-group-ai-lab/gipformer-65M-rnnt`, `vinai/PhoWhisper-large` |
+| Japanese specialist | `Fun-ASR-Nano-Multilingual` |
+| Universal ASR fallback | `whisper-large-v3-turbo` via whisper.cpp (`LOCAL_ASR_URL`, default `http://127.0.0.1:8178/v1/audio/transcriptions`) |
+| Laptop polish LLM | `qwen3:8b`, `gemma4:e4b`, `gemma4:12b` |
+| Flagship polish LLM | `qwen4:35b-a3b`, `qwen3.6:35b-a3b`, `gemma4:26b-a4b` |
+| Japanese keigo LLM | Qwen3 Swallow 8B / 32B |
+
+Live health: `GET /api/providers/health`.
+
 ## Monorepo
 
 | Path | Purpose |
 | --- | --- |
-| `packages/core` | Multilingual post-processing engine |
+| `packages/core` | Multilingual post-processing engine and model catalog |
 | `apps/web` | Dictation Studio and enterprise console |
-| `apps/desktop` | Electron companion (`.dmg` / Windows installer / `.AppImage`) |
-| `helm/` | Kubernetes chart |
+| `apps/desktop` | Electron companion (`.dmg` / `.zip` / NSIS `.exe` / portable) |
+| `helm/stypeless` | Kubernetes chart (`helm/voxforge` remains as a compatibility alias) |
 | `docker-compose.yml` | Self-host stack |
-
-## Optional model backends
-
-Configure endpoints in **Model router**:
-
-- Qwen3-ASR-1.7B / Qwen3-ASR-0.6B
-- Fun-ASR-Nano-2512
-- SenseVoiceSmall
-- whisper.cpp
-- Ollama / vLLM
-- OpenAI-compatible cloud ASR/LLM
-
-Local Compose profiles:
-
-```bash
-docker compose --profile qwen3 --profile whispercpp --profile vllm up
-```
+| `scripts/setup-local.sh` / `.ps1` | One-command local bootstrap |
 
 ## Desktop companion
 
 ```bash
-npm start -w @voxforge/desktop
-npm run dist -w @voxforge/desktop
+npm start -w @stypeless/desktop
+npm run dist -w @stypeless/desktop
 ```
 
-Default hotkey: `Ctrl/Cmd+Shift+Space`.
+Default toggle: `Ctrl/Cmd+Shift+Space`. Push-to-talk: `Alt+Space` / `Option+Space`.
+
+macOS builds include microphone entitlements and hardened runtime. Signing/notarization runs only when Apple secrets are present.
+
+## Backward compatibility
+
+Existing `VOXFORGE_STUDIO_URL`, `VOXFORGE_LOCAL_ASR_URL`, and `postgres://voxforge:voxforge@...` values still work. Glossary import continues to accept the former product name as an alias.
 
 ## License
 
 MIT. See [LICENSE](LICENSE), [SECURITY.md](SECURITY.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Also available in [繁體中文](README.zh-TW.md) and [日本語](README.ja.md).
+Also available in [繁體中文](README.zh-TW.md), [日本語](README.ja.md), and [Tiếng Việt](README.vi.md).

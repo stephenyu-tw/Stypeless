@@ -4,12 +4,15 @@ import {
   glossaryPromptHints,
   redactPii,
   runPipeline,
+  type InferenceMode,
   type KeigoLevel,
   type Lang,
   type ProfileId,
   type SourceLang,
-} from "@voxforge/core";
+  type VietnameseRegister,
+} from "@stypeless/core";
 import { maybeLlmPolish } from "@/lib/llm";
+import { getProviderHealth } from "@/lib/providers";
 import { newId } from "@/lib/ids";
 import { sql } from "@/lib/db";
 import { json, requireViewer } from "@/lib/session";
@@ -37,6 +40,7 @@ export async function POST(request: Request) {
     sourceLang,
     targetLang,
     keigo: (body.keigo as KeigoLevel) || sample?.keigo || (policies.defaultKeigo as KeigoLevel),
+    vietnameseRegister: (body.vietnameseRegister as VietnameseRegister) || sample?.vietnameseRegister,
     profile: (body.profile as ProfileId) || sample?.profile || (policies.defaultProfile as ProfileId),
     glossary,
     redactPii: policies.piiRedaction,
@@ -47,16 +51,23 @@ export async function POST(request: Request) {
   const result = runPipeline(raw, options);
   let polished = result.polished;
   let llmUsed = false;
-  if (body.useLlm) {
+  let provider = "rules";
+  let mode: InferenceMode = "rules";
+  const health = await getProviderHealth();
+  const wantsLlm = body.useLlm !== false;
+  if (wantsLlm) {
     const llmLimited = await enforceRateLimit(viewer.sub, "llm", 15);
     if (llmLimited) return llmLimited;
     const llm = await maybeLlmPolish(polished, {
       ...options,
       glossaryHints: glossaryPromptHints(glossary),
-      localOnly: policies.localOnly,
+      localOnly: policies.localOnly || body.mode === "local-free",
+      mode: (body.mode as InferenceMode | "auto") || "auto",
     });
     polished = llm.text;
     llmUsed = llm.used;
+    provider = llm.provider ?? "rules";
+    mode = llm.mode ?? health.mode;
   }
 
   if (policies.piiRedaction) polished = redactPii(polished).text;
@@ -97,6 +108,9 @@ export async function POST(request: Request) {
     polished,
     diff: buildDiff({ ...result, polished }),
     llmUsed,
+    provider,
+    mode,
+    fallbackBanner: health.fallbackBanner,
     zdr: policies.zeroDataRetention,
     glossaryHints: glossaryPromptHints(glossary),
   });

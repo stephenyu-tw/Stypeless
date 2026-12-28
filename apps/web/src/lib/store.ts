@@ -3,7 +3,7 @@ import {
   exportGlossary,
   parseGlossaryImport,
   type GlossaryTerm,
-} from "@voxforge/core";
+} from "@stypeless/core";
 import { sql } from "./db";
 import { newId } from "./ids";
 import { canEditGlossaryRow } from "./glossary-auth";

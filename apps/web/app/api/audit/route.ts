@@ -21,7 +21,7 @@ export async function GET(request: Request) {
     return new Response([header, ...lines].join("\n"), {
       headers: {
         "content-type": "text/csv",
-        "content-disposition": "attachment; filename=voxforge-audit.csv",
+        "content-disposition": "attachment; filename=stypeless-audit.csv",
         "cache-control": "private, no-store",
       },
     });

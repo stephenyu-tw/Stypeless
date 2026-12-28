@@ -6,6 +6,7 @@ const CUES: RegExp[] = [
   /(?:\.{2,}|…+)?\s*(?:あ)?いや[、,\s]*/g,
   /(?:じゃなくて|ではなくて)[、,\s]*/g,
   /(?:\.{2,}|…+|,)?\s*(?:no wait|wait no|i mean|rather|sorry|correction)[,:\s]*/gi,
+  /(?:\.{2,}|…+|,)?\s*(?:à không|ý mình là|ý tôi là|nhầm(?: rồi)?|không phải|xin lỗi[, ]+ý (?:mình|tôi) là)[,:\s]*/gi,
 ];
 
 const ZH_TIME_TAIL =
@@ -13,6 +14,8 @@ const ZH_TIME_TAIL =
 const JA_TIME_TAIL = /(?:月|火|水|木|金|土|日)曜日|(?:午前|午後)?(?:\d{1,2}|[一二三四五六七八九十]+)時$/;
 const EN_TIME_TAIL =
   /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\b$/i;
+const VI_TIME_TAIL =
+  /(?:thứ\s*(?:hai|ba|tư|năm|sáu|bảy)|chủ nhật|hôm nay|ngày mai|ngày kia)(?:\s+lúc\s+\d{1,2}(?:\s*giờ(?:\s*(?:sáng|chiều|tối))?)?)?$/i;
 
 function findLastCue(text: string): { index: number; length: number } | null {
   let best: { index: number; length: number } | null = null;
@@ -46,8 +49,8 @@ function abandonedStart(before: string, lang: Lang): number {
   const fragment = before.slice(fragmentStart);
   const trimmed = fragment.trimEnd();
 
-  if (lang === "en") {
-    const timeMatch = trimmed.match(EN_TIME_TAIL);
+  if (lang === "en" || lang === "vi") {
+    const timeMatch = trimmed.match(lang === "vi" ? VI_TIME_TAIL : EN_TIME_TAIL);
     if (timeMatch && timeMatch.index !== undefined) {
       return fragmentStart + fragment.indexOf(trimmed) + timeMatch.index;
     }
@@ -82,14 +85,18 @@ function replacementTimeStart(before: string, replacement: string, lang: Lang): 
   const replacementHasTime =
     lang === "en"
       ? /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}\s*(?:am|pm))\b/i.test(replacement)
-      : /(?:星期|週|禮拜)[一二三四五六日天]|(?:月|火|水|木|金|土|日)曜日|(?:上午|下午|午前|午後)/.test(replacement);
+      : lang === "vi"
+        ? /(?:thứ\s*(?:hai|ba|tư|năm|sáu|bảy)|chủ nhật|\d{1,2}\s*giờ)/i.test(replacement)
+        : /(?:星期|週|禮拜)[一二三四五六日天]|(?:月|火|水|木|金|土|日)曜日|(?:上午|下午|午前|午後)/.test(replacement);
   if (!replacementHasTime) return null;
   const pattern =
     lang === "ja"
       ? /(?:月|火|水|木|金|土|日)曜日/g
       : lang === "en"
         ? /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/gi
-        : /(?:星期|週|禮拜)[一二三四五六日天]/g;
+        : lang === "vi"
+          ? /thứ\s*(?:hai|ba|tư|năm|sáu|bảy)|chủ nhật/gi
+          : /(?:星期|週|禮拜)[一二三四五六日天]/g;
   let last = -1;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(before))) last = match.index;
@@ -99,7 +106,7 @@ function replacementTimeStart(before: string, replacement: string, lang: Lang): 
 function cleanBefore(text: string): string {
   return text
     .replace(/[.\s…]+$/g, "")
-    .replace(/(?:嗯|啊|呃|那個|ですね|です|ね|よ|あ)+$/g, "")
+    .replace(/(?:嗯|啊|呃|那個|ですね|です|ね|よ|あ|ừm|ờ|à)+$/g, "")
     .replace(/[.\s…]+$/g, "");
 }
 
@@ -120,9 +127,13 @@ export function resolveSelfCorrections(
     const timeStart = replacementTimeStart(before, replacement, lang);
     const start = timeStart ?? abandonedStart(before, lang);
     const abandoned = before.slice(start).trim();
-    const prefix = before.slice(0, start).replace(/[.…]+$/g, "").replace(/\s+$/g, lang === "en" ? " " : "");
+    const prefix = before.slice(0, start).replace(/[.…]+$/g, "").replace(/\s+$/g, lang === "en" || lang === "vi" ? " " : "");
     const joiner =
-      prefix && replacement && /[A-Za-z0-9]$/.test(prefix) && /^[A-Za-z0-9]/.test(replacement) ? " " : prefix && lang === "en" && !/\s$/.test(prefix) ? " " : "";
+      prefix && replacement && /[A-Za-z0-9À-ỹ]$/u.test(prefix) && /^[A-Za-z0-9À-ỹ]/u.test(replacement)
+        ? " "
+        : prefix && (lang === "en" || lang === "vi") && !/\s$/.test(prefix)
+          ? " "
+          : "";
     const next = `${prefix}${joiner}${replacement}`.replace(/[^\S\n]{2,}/g, " ").trim();
     if (!next || next === working) break;
     changes.push({

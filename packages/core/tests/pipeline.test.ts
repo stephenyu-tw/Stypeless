@@ -8,17 +8,22 @@ import {
   findPii,
   isValidTaiwanId,
   parseGlossaryImport,
+  polishSystemPrompt,
+  recommendLocalModels,
   redactPii,
   rewriteSelection,
   runPipeline,
   SAMPLE_SCENARIOS,
+  translationSystemPrompt,
 } from "../src/index";
 
 describe("language detection", () => {
-  it("detects zh-TW, ja, and en including code-switching", () => {
+  it("detects zh-TW, ja, en, and vi including code-switching", () => {
     expect(detectLanguage("我們這個 sprint 要整合 Qwen3-ASR")).toBe("zh-TW");
     expect(detectLanguage("来週の水曜日に報告します")).toBe("ja");
     expect(detectLanguage("Ship the dashboard on Wednesday")).toBe("en");
+    expect(detectLanguage("Chúng ta nên ship dashboard vào thứ Năm lúc 3 giờ chiều")).toBe("vi");
+    expect(detectLanguage("ừm thì là họp với team design")).toBe("vi");
   });
 });
 
@@ -53,6 +58,34 @@ describe("filler removal and self-correction", () => {
     expect(result.polished.toLowerCase()).not.toContain("tuesday");
     expect(result.polished.toLowerCase()).not.toMatch(/\b(um|uh|like|you know)\b/);
     expect(result.polished.toLowerCase()).toContain("dashboard");
+  });
+
+  it("cleans Vietnamese fillers, keeps diacritics, and resolves self-corrections", () => {
+    const result = runPipeline(
+      "ừm thì là chúng ta họp thứ Ba... à không thứ Năm lúc 3 giờ chiều với team design",
+      { sourceLang: "vi", profile: "notion" },
+    );
+    expect(result.detectedLang).toBe("vi");
+    expect(result.polished.toLocaleLowerCase("vi-VN")).toContain("thứ năm");
+    expect(result.polished.toLocaleLowerCase("vi-VN")).not.toContain("thứ ba");
+    expect(result.polished.toLocaleLowerCase("vi-VN")).not.toMatch(/\b(ừm|thì là)\b/);
+    expect(result.polished).toMatch(/[ăâêôơưđáàảãạ]/i);
+    expect(result.polished).not.toMatch(/vớI|vớ i/);
+    expect(result.stats.correctionsApplied).toBeGreaterThan(0);
+  });
+
+  it("applies Vietnamese colleague vs formal email register", () => {
+    const chat = runPipeline("anh gửi giúp em bản dashboard đã cập nhật", {
+      sourceLang: "vi",
+      profile: "slack",
+    });
+    const email = runPipeline("em gửi báo cáo tuần này", {
+      sourceLang: "vi",
+      profile: "email",
+    });
+    expect(chat.polished.toLocaleLowerCase("vi-VN")).toContain("dashboard");
+    expect(email.polished).toMatch(/Kính gửi/);
+    expect(email.polished).toMatch(/Trân trọng/);
   });
 });
 
@@ -119,6 +152,7 @@ describe("sample scenarios", () => {
         sourceLang: sample.lang,
         profile: sample.profile,
         keigo: sample.keigo,
+        vietnameseRegister: sample.vietnameseRegister,
       });
       expect(result.polished.length).toBeGreaterThan(8);
       for (const highlight of sample.expectedHighlights) {
@@ -131,6 +165,17 @@ describe("sample scenarios", () => {
     const sample = SAMPLE_SCENARIOS[0];
     const result = runPipeline(sample.raw, {
       sourceLang: "zh-TW",
+      targetLang: "en",
+      translate: true,
+      profile: "notion",
+    });
+    expect(result.polished.toLowerCase()).toMatch(/thursday|antigravity|qwen3-asr/);
+  });
+
+  it("translates the Vietnamese sample into English", () => {
+    const sample = SAMPLE_SCENARIOS.find((item) => item.id === "vi-standup")!;
+    const result = runPipeline(sample.raw, {
+      sourceLang: "vi",
       targetLang: "en",
       translate: true,
       profile: "notion",
@@ -156,5 +201,31 @@ describe("rewrite", () => {
     expect(result.polished.toLowerCase()).toContain("wednesday");
     expect(result.polished.toLowerCase()).not.toContain("tuesday");
     expect(result.polished).toContain("- ");
+  });
+});
+
+describe("local model catalog and prompts", () => {
+  it("recommends Qwen3-ASR and hardware-tier polish models", () => {
+    const laptop = recommendLocalModels(16);
+    const flagship = recommendLocalModels(32, "ja");
+    expect(laptop.asr.id).toBe("qwen3-asr-1.7b");
+    expect(laptop.llm.ollamaTag).toBe("qwen3:8b");
+    expect(flagship.llm.ollamaTag).toBe("qwen4:35b-a3b");
+    expect(flagship.asrSpecialist?.id).toBe("fun-asr-nano-mlt");
+    expect(recommendLocalModels(16, "vi").asrSpecialist?.id).toBe("gipformer-65m");
+  });
+
+  it("enforces ultra-localized polish and translation prompts", () => {
+    const zh = polishSystemPrompt({ targetLang: "zh-TW", sourceLang: "zh-TW" }, "知識衛星");
+    const ja = polishSystemPrompt({ targetLang: "ja", keigo: "business", profile: "email" }, "");
+    const vi = polishSystemPrompt({ targetLang: "vi", profile: "email", vietnameseRegister: "formal" }, "");
+    const en = polishSystemPrompt({ targetLang: "en" }, "");
+    expect(zh).toContain("繁體中文台灣用語");
+    expect(zh).toContain("Never emit Simplified Chinese");
+    expect(ja).toContain("敬語");
+    expect(vi).toContain("diacritic");
+    expect(vi).toContain("Kính gửi");
+    expect(en).toContain("native business English");
+    expect(translationSystemPrompt("vi", "zh-TW")).toContain("Taiwan Traditional Chinese");
   });
 });

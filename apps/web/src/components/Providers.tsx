@@ -27,9 +27,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
   const [viewer, setViewer] = useState<ViewerInfo | null>(null);
 
   useEffect(() => {
-    const storedLang = localStorage.getItem("vf-lang") as UiLang | null;
-    const storedTheme = localStorage.getItem("vf-theme") as "dark" | "light" | null;
-    if (storedLang) setLangState(storedLang);
+    const storedLang = (localStorage.getItem("stypeless-lang") || localStorage.getItem("vf-lang")) as UiLang | null;
+    const storedTheme = (localStorage.getItem("stypeless-theme") || localStorage.getItem("vf-theme")) as "dark" | "light" | null;
+    if (storedLang === "zh-TW" || storedLang === "en" || storedLang === "ja" || storedLang === "vi") setLangState(storedLang);
     if (storedTheme) setThemeState(storedTheme);
     fetch("/api/me")
       .then((res) => (res.ok ? res.json() : null))
@@ -47,12 +47,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
       lang,
       setLang: (next) => {
         setLangState(next);
-        localStorage.setItem("vf-lang", next);
+        localStorage.setItem("stypeless-lang", next);
       },
       theme,
       setTheme: (next) => {
         setThemeState(next);
-        localStorage.setItem("vf-theme", next);
+        localStorage.setItem("stypeless-theme", next);
       },
       viewer,
       tr: (key) => t(lang, key),

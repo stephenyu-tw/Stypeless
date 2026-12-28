@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Stypeless Settings</title>
+    <style>
+      body { margin: 0; font-family: "Segoe UI", "PingFang TC", sans-serif; background: #0b0d10; color: #eef3f8; }
+      main { padding: 24px; display: grid; gap: 16px; }
+      .tabs { display: flex; gap: 8px; }
+      button, select, input { font: inherit; }
+      button { border: 0; border-radius: 999px; padding: 8px 14px; background: #1c2430; color: white; }
+      button.active { background: #7c9cff; }
+      section { background: #12161c; border: 1px solid #2a3340; border-radius: 16px; padding: 16px; display: none; }
+      section.active { display: grid; gap: 10px; }
+      .ok { color: #5ee0c5; }
+      .bad { color: #f0c36a; }
+      label { display: grid; gap: 6px; color: #93a0b0; font-size: 13px; }
+      input, select { background: #181e27; color: white; border: 1px solid #2a3340; border-radius: 10px; padding: 8px 10px; }
+      code { color: #5ee0c5; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Stypeless</h1>
+      <p>Local-first dictation for 繁體中文, English, 日本語, and Tiếng Việt.</p>
+      <div class="tabs">
+        <button id="tab-local" class="active">Local Free ($0)</button>
+        <button id="tab-cloud">Cloud Turbo</button>
+      </div>
+      <section id="local" class="active">
+        <div>Ollama: <span id="llm">checking…</span></div>
+        <div>Local ASR: <span id="asr">checking…</span></div>
+        <div>macOS Microphone: <span id="mic">n/a</span></div>
+        <div>macOS Accessibility: <span id="ax">n/a</span></div>
+        <label>ASR model
+          <select id="asrModel">
+            <option value="qwen3-asr-1.7b">Qwen3-ASR-1.7B (default, 4-language)</option>
+            <option value="qwen3-asr-0.6b">Qwen3-ASR-0.6B (laptop)</option>
+            <option value="gipformer-65m">Gipformer 65M (Vietnamese specialist)</option>
+            <option value="phowhisper-large">PhoWhisper-large (Vietnamese)</option>
+            <option value="fun-asr-nano-mlt">Fun-ASR-Nano-Multilingual (Japanese)</option>
+            <option value="whisper-large-v3-turbo">whisper-large-v3-turbo (fallback)</option>
+          </select>
+        </label>
+        <label>LLM polish model
+          <select id="llmModel">
+            <option value="qwen3:8b">qwen3:8b (8–16 GB default)</option>
+            <option value="gemma4:e4b">gemma4:e4b</option>
+            <option value="gemma4:12b">gemma4:12b</option>
+            <option value="qwen4:35b-a3b">qwen4:35b-a3b (24–32 GB+)</option>
+            <option value="qwen3.6:35b-a3b">qwen3.6:35b-a3b</option>
+            <option value="gemma4:26b-a4b">gemma4:26b-a4b</option>
+            <option value="qwen3-swallow:8b">Qwen3 Swallow 8B (Japanese keigo)</option>
+            <option value="qwen3-swallow:32b">Qwen3 Swallow 32B</option>
+          </select>
+        </label>
+        <p>One command: <code>bash scripts/setup-local.sh</code> or <code>powershell -File scripts/setup-local.ps1</code></p>
+        <button id="copySetup">Copy setup command</button>
+      </section>
+      <section id="cloud">
+        <label>Groq API key <input id="groqKey" type="password" placeholder="gsk_…" /></label>
+        <label>OpenAI API key <input id="openaiKey" type="password" /></label>
+        <label>Anthropic API key <input id="anthropicKey" type="password" /></label>
+        <p>Keys stay on this device in the Stypeless config file.</p>
+      </section>
+      <section class="active">
+        <label>Language
+          <select id="sourceLang">
+            <option value="auto">Auto</option>
+            <option value="zh-TW">繁體中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="vi">Tiếng Việt</option>
+          </select>
+        </label>
+        <label>Translate to
+          <select id="targetLang">
+            <option value="zh-TW">繁體中文</option>
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="vi">Tiếng Việt</option>
+          </select>
+        </label>
+        <label><input id="translate" type="checkbox" /> Enable live translation</label>
+        <label>App tone
+          <select id="profile">
+            <option value="slack">Slack / LINE colleague</option>
+            <option value="email">Email formal</option>
+            <option value="notion">Notion</option>
+            <option value="vscode">VS Code</option>
+          </select>
+        </label>
+        <label>Toggle hotkey <input id="toggleHotkey" /></label>
+        <label>Push-to-talk hotkey <input id="pttHotkey" /></label>
+        <button id="save">Save and finish onboarding</button>
+      </section>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      function show(tab) {
+        $("tab-local").classList.toggle("active", tab === "local");
+        $("tab-cloud").classList.toggle("active", tab === "cloud");
+        $("local").classList.toggle("active", tab === "local");
+        $("cloud").classList.toggle("active", tab === "cloud");
+      }
+      $("tab-local").onclick = () => show("local");
+      $("tab-cloud").onclick = () => show("cloud");
+
+      async function refresh() {
+        const config = await window.stypeless.getConfig();
+        $("asrModel").value = config.asrModel;
+        $("llmModel").value = config.llmModel;
+        $("sourceLang").value = config.sourceLang;
+        $("targetLang").value = config.targetLang;
+        $("translate").checked = Boolean(config.translate);
+        $("profile").value = config.profile;
+        $("toggleHotkey").value = config.toggleHotkey;
+        $("pttHotkey").value = config.pttHotkey;
+        const health = await window.stypeless.getHealth();
+        $("asr").textContent = health.asr.status + (health.asr.latencyMs != null ? ` (${health.asr.latencyMs} ms)` : "");
+        $("asr").className = health.asr.status === "healthy" ? "ok" : "bad";
+        $("llm").textContent = health.llm.status + (health.llm.latencyMs != null ? ` (${health.llm.latencyMs} ms)` : "");
+        $("llm").className = health.llm.status === "healthy" ? "ok" : "bad";
+        const permissions = await window.stypeless.getPermissions();
+        $("mic").textContent = permissions.microphone;
+        $("ax").textContent = permissions.accessibility;
+      }
+
+      $("copySetup").onclick = async () => {
+        const command = navigator.platform.includes("Win") ? "powershell -File scripts/setup-local.ps1" : "bash scripts/setup-local.sh";
+        await navigator.clipboard.writeText(command);
+      };
+
+      $("save").onclick = async () => {
+        const patch = {
+          asrModel: $("asrModel").value,
+          llmModel: $("llmModel").value,
+          sourceLang: $("sourceLang").value,
+          targetLang: $("targetLang").value,
+          translate: $("translate").checked,
+          profile: $("profile").value,
+          toggleHotkey: $("toggleHotkey").value,
+          pttHotkey: $("pttHotkey").value,
+          mode: $("cloud").classList.contains("active") ? "cloud-turbo" : "local-free",
+          onboarded: true,
+        };
+        if ($("groqKey").value) patch.groqKey = $("groqKey").value;
+        if ($("openaiKey").value) patch.openaiKey = $("openaiKey").value;
+        if ($("anthropicKey").value) patch.anthropicKey = $("anthropicKey").value;
+        await window.stypeless.saveConfig(patch);
+        await refresh();
+      };
+
+      refresh();
+    </script>
+  </body>
+</html>

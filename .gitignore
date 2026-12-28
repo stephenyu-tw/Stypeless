@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.next/
+out/
+coverage/
+.pglite/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+apps/desktop/release/
+apps/desktop/dist/
+apps/web/.pglite/
+*.tsbuildinfo
+.turbo/
+.vercel/

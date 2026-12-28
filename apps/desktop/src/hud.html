@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <title>VoxForge HUD</title>
+    <style>
+      html, body { margin: 0; background: transparent; font-family: "Segoe UI", "PingFang TC", sans-serif; }
+      .hud {
+        margin: 12px;
+        padding: 16px;
+        border-radius: 18px;
+        background: rgba(12, 16, 22, 0.92);
+        color: #eef3f8;
+        border: 1px solid #2a3340;
+      }
+      .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+      .muted { color: #93a0b0; font-size: 12px; }
+      canvas { width: 100%; height: 48px; }
+      button { border: 0; border-radius: 999px; padding: 8px 12px; background: #7c9cff; color: white; }
+    </style>
+  </head>
+  <body>
+    <div class="hud">
+      <div class="row">
+        <strong>VoxForge</strong>
+        <span class="muted" id="app">Detecting app…</span>
+      </div>
+      <canvas id="wave" width="380" height="48"></canvas>
+      <div class="row">
+        <span class="muted" id="status">Ctrl/Cmd+Shift+Space</span>
+        <button id="paste">Paste polished text</button>
+      </div>
+    </div>
+    <script>
+      const status = document.getElementById("status");
+      const appLabel = document.getElementById("app");
+      const canvas = document.getElementById("wave");
+      const ctx = canvas.getContext("2d");
+      let listening = false;
+      let recognition;
+
+      function drawIdle() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.strokeStyle = listening ? "#5ee0c5" : "#7c9cff";
+        ctx.beginPath();
+        ctx.moveTo(0, 24);
+        for (let x = 0; x < canvas.width; x += 8) {
+          const y = 24 + Math.sin((Date.now() / 180) + x / 12) * (listening ? 12 : 2);
+          ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        requestAnimationFrame(drawIdle);
+      }
+      drawIdle();
+
+      async function polish(text) {
+        const config = await window.voxforge.getConfig();
+        const response = await fetch(config.studioUrl + "/api/dictate", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text, sourceLang: "auto", targetLang: "zh-TW", profile: "slack" }),
+        });
+        const data = await response.json();
+        return data.polished || text;
+      }
+
+      async function toggle() {
+        appLabel.textContent = await window.voxforge.detectActiveApp();
+        const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!Speech) {
+          status.textContent = "Web Speech unavailable";
+          return;
+        }
+        if (listening) {
+          recognition?.stop();
+          listening = false;
+          status.textContent = "Polishing…";
+          return;
+        }
+        recognition = new Speech();
+        recognition.lang = "zh-TW";
+        recognition.interimResults = false;
+        recognition.onresult = async (event) => {
+          const raw = event.results[0][0].transcript;
+          const polished = await polish(raw);
+          await window.voxforge.commitText(polished);
+          status.textContent = "Pasted into active app";
+        };
+        recognition.start();
+        listening = true;
+        status.textContent = "Listening…";
+      }
+
+      window.voxforge.onToggle(() => toggle());
+      document.getElementById("paste").onclick = () => toggle();
+    </script>
+  </body>
+</html>

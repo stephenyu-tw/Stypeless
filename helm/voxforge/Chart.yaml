@@ -1,0 +1,6 @@
+apiVersion: v2
+name: voxforge
+description: Self-hosted VoxForge dictation studio and enterprise console
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

@@ -1,0 +1,44 @@
+import { sql } from "@/lib/db";
+import { json, requireRole, requireViewer } from "@/lib/session";
+
+export async function GET(request: Request) {
+  const viewer = await requireViewer(request);
+  if (viewer instanceof Response) return viewer;
+  const denied = requireRole(viewer, ["admin", "auditor", "member"]);
+  if (denied) return denied;
+
+  const totals = await sql<{
+    sessions: string;
+    words: string;
+    saved: string;
+    fillers: string;
+    pii: string;
+  }>(
+    `select count(*)::text as sessions,
+            coalesce(sum(word_count),0)::text as words,
+            coalesce(sum(time_saved_seconds),0)::text as saved,
+            coalesce(sum(fillers_removed),0)::text as fillers,
+            coalesce(sum(pii_redacted),0)::text as pii
+     from dictation_history`,
+  );
+  const langs = await sql<{ source_lang: string; count: string }>(
+    `select source_lang, count(*)::text as count from dictation_history group by source_lang`,
+  );
+  const sessions = Number(totals[0]?.sessions ?? 0);
+  const words = Number(totals[0]?.words ?? 0);
+  const seats = Math.max(1, sessions > 0 ? 8 : 1);
+  return json({
+    sessions,
+    words,
+    timeSavedSeconds: Number(totals[0]?.saved ?? 0),
+    fillersRemoved: Number(totals[0]?.fillers ?? 0),
+    piiRedacted: Number(totals[0]?.pii ?? 0),
+    languageMix: langs,
+    seats,
+    typelessProMonthly: seats * 30,
+    typelessUltraMonthly: seats * 200,
+    voxforgeMonthly: 0,
+    savingsVsPro: seats * 30,
+    savingsVsUltra: seats * 200,
+  });
+}

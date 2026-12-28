@@ -1,0 +1,26 @@
+{
+  "name": "@voxforge/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "description": "VoxForge desktop companion for global-hotkey dictation on macOS, Windows, and Linux.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "org.voxforge.desktop",
+    "productName": "VoxForge",
+    "directories": { "output": "release" },
+    "files": ["src/**/*", "package.json"],
+    "mac": { "target": ["dmg"], "category": "public.app-category.productivity" },
+    "win": { "target": ["nsis"] },
+    "linux": { "target": ["AppImage"], "category": "Utility" }
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  }
+}

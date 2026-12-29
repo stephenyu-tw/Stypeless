@@ -1,11 +1,11 @@
 import type { Lang, TextChange } from "./types";
 
-const ZH_FILLERS = ["嗯嗯", "呃呃", "那個那個", "就是就是", "然後然後", "嗯", "呃", "那個", "就是", "然後", "怎麼說"];
-const JA_FILLERS = ["えーと", "えっと", "あのー", "あの", "そのー", "まあ", "なんか", "ええっと", "うーん"];
+const ZH_FILLERS = ["嗯嗯", "呃呃", "那個那個", "就是就是", "然後然後", "嗯", "呃", "怎麼說"];
+const JA_FILLERS = ["えーと", "えっと", "あのー", "そのー", "ええっと", "うーん"];
 const VI_MULTI = ["nói chung là", "kiểu như", "thì là", "thế thì", "tức là"];
-const VI_SINGLE = ["ừm", "ờm", "ờ", "ừ", "à"];
-const EN_MULTI = ["you know", "i mean", "sort of", "kind of"];
-const EN_SINGLE = ["um", "uh", "erm", "ah", "like", "basically"];
+const VI_SINGLE = ["ừm", "ờm", "ờ", "ừ"];
+const EN_MULTI = ["you know", "i mean"];
+const EN_SINGLE = ["um", "uh", "erm", "ah"];
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -50,10 +50,11 @@ export function removeFillers(
     apply(stripList(working, EN_MULTI, false));
     apply(stripList(working, EN_SINGLE, false));
     if (lang === "zh-TW") {
-      working = working.replace(/啊(?=然後|那就|我們|我)/g, "").replace(/啊$/g, "");
+      working = working.replace(/^(那個|就是|然後)(?=我們|我|會議|這個)/g, "");
+      working = working.replace(/啊(?=那就|我們|我)/g, "").replace(/啊$/g, "");
     }
     if (lang === "ja") {
-      working = working.replace(/その(?=資料|件|話)/g, "");
+      working = working.replace(/^あの(?=来週|今日|明日|水曜日|資料)/g, "");
     }
   } else if (lang === "vi") {
     apply(stripList(working, VI_MULTI, false));
@@ -63,7 +64,7 @@ export function removeFillers(
   } else {
     apply(stripList(working, EN_MULTI, false));
     apply(stripList(working, EN_SINGLE, false));
-    working = working.replace(/\bso\b/gi, " ");
+    working = working.replace(/^(so|like)[, ]+/i, "");
   }
 
   working = working.replace(/\b(\w+)\s+\1\b/gi, "$1");

@@ -8,19 +8,60 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm install
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm run lint
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+      - name: Confirm vendor core matches packages/core
+        run: diff -rq packages/core/src apps/web/vendor/core/src
+      - name: Latency bench harness (stub ASR)
+        run: npm run bench -- --rounds 1
+        env:
+          STYPELESS_TEST_STUB: "1"
       - name: Confirm no committed secrets
         run: |
           if git grep -nE 'sk-[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}' -- ':!package-lock.json' ':!**/tests/**'; then
             echo "Possible secret detected"
             exit 1
           fi
+
+  desktop-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run version:check
+      - run: npm run validate -w @stypeless/desktop
+      - run: npm run build -w @stypeless/core
+      - name: Linux unpacked desktop smoke build
+        run: npm run pack -w @stypeless/desktop -- --linux --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - name: Verify packaged core fallback
+        run: |
+          test -f apps/desktop/release/linux-unpacked/resources/core/bundle.mjs
+          test -f apps/desktop/release/linux-unpacked/resources/core/index.mjs || test -f apps/desktop/release/linux-unpacked/resources/core/bundle.mjs
+          node --input-type=module -e '
+            import { pathToFileURL } from "node:url";
+            const core = await import(pathToFileURL("apps/desktop/release/linux-unpacked/resources/core/bundle.mjs").href);
+            const result = core.runPipeline("测试", { targetLang: "zh-TW", sourceLang: "zh-TW" });
+            if (!String(result.polished || "").includes("測試")) {
+              console.error("packaged core pipeline failed", result);
+              process.exit(1);
+            }
+            console.log("packaged core runtime import ok:", result.polished);
+          '

@@ -8,14 +8,10 @@ import { sql } from "./db";
 import { newId } from "./ids";
 import { canEditGlossaryRow } from "./glossary-auth";
 import type { Viewer } from "./session";
+import { mergePolicies, type Policies } from "./policy-merge";
 
-export interface Policies {
-  zeroDataRetention: boolean;
-  piiRedaction: boolean;
-  localOnly: boolean;
-  defaultKeigo: string;
-  defaultProfile: string;
-}
+export type { Policies };
+export { mergePolicies };
 
 export async function getPolicies(): Promise<Policies> {
   const rows = await sql<{
@@ -28,7 +24,7 @@ export async function getPolicies(): Promise<Policies> {
   const row = rows[0];
   return {
     zeroDataRetention: Boolean(row?.zero_data_retention),
-    piiRedaction: row?.pii_redaction !== false,
+    piiRedaction: Boolean(row?.pii_redaction),
     localOnly: Boolean(row?.local_only),
     defaultKeigo: row?.default_keigo ?? "polite",
     defaultProfile: row?.default_profile ?? "slack",
@@ -37,7 +33,7 @@ export async function getPolicies(): Promise<Policies> {
 
 export async function updatePolicies(patch: Partial<Policies>): Promise<Policies> {
   const current = await getPolicies();
-  const next = { ...current, ...patch };
+  const next = mergePolicies(current, patch);
   await sql(
     `update policies set zero_data_retention = $1, pii_redaction = $2, local_only = $3,
      default_keigo = $4, default_profile = $5, updated_at = now() where id = 1`,

@@ -49,6 +49,10 @@ if command -v ollama >/dev/null 2>&1; then
   fi
   echo "Pulling $LLM_MODEL ..."
   ollama pull "$LLM_MODEL"
+  echo "Warming Ollama model with keep_alive..."
+  curl -fsS http://127.0.0.1:11434/api/generate \
+    -H "content-type: application/json" \
+    -d "{\"model\":\"$LLM_MODEL\",\"prompt\":\" \",\"stream\":false,\"keep_alive\":\"60m\"}" >/dev/null || true
   if (( RAM >= 8 )); then
     echo "Optional Japanese keigo specialist: ollama pull qwen3-swallow:8b"
   fi
@@ -71,19 +75,27 @@ Local ASR options (pick one):
 2) Lightweight laptop ASR — Qwen3-ASR-0.6B
      python -m mlx_audio.server --model mlx-community/Qwen3-ASR-0.6B-8bit --port 8001
 
-3) Universal fallback — whisper.cpp large-v3-turbo on port 8178
+3) Universal fallback — whisper.cpp large-v3-turbo on port 8179
+     # Keep native whisper-server off 8178; the Stypeless daemon listens on 8178
+     # and forwards to WHISPER_SERVER_PORT (default 8179).
      git clone https://github.com/ggerganov/whisper.cpp
      cd whisper.cpp && cmake -B build && cmake --build build -j
-     ./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --port 8178
+     ./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --port 8179
 
 Language specialists:
   Vietnamese: g-group-ai-lab/gipformer-65M-rnnt or vinai/PhoWhisper-large
   Japanese:   Fun-ASR-Nano-Multilingual
 
+4) Built-in warm ASR daemon (loads at process start, default port 8178)
+     WHISPER_CPP_MODEL=/path/to/ggml-model.bin node scripts/local-asr-server.mjs
+     # Test-only stub: STYPELESS_TEST_STUB=1 node scripts/local-asr-server.mjs
+
 Then start the studio:
   cd "$ROOT"
   npm install
+  npm run asr:local &
   npm run dev
+  npm run bench          # cold vs warm latency for ZH/EN/JA/VI
 
 Environment defaults:
   LOCAL_QWEN_ASR_URL=http://127.0.0.1:8000/v1/audio/transcriptions

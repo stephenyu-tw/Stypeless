@@ -16,3 +16,4 @@ export * from "./pipeline";
 export * from "./numbers";
 export * from "./models";
 export * from "./prompts";
+export * from "./protect";

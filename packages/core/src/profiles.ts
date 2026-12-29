@@ -128,5 +128,5 @@ function maybeBulletize(text: string, markdown: boolean): string {
 function ensureTerminalPunctuation(text: string, lang: Lang): string {
   if (!text) return text;
   if (/[.!?。！？]$/.test(text) || text.includes("\n")) return text;
-  return lang === "en" ? `${text}.` : `${text}。`;
+  return lang === "zh-TW" || lang === "ja" ? `${text}。` : `${text}.`;
 }

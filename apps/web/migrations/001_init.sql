@@ -15,7 +15,7 @@ create table if not exists viewers (
 create table if not exists policies (
   id integer primary key default 1,
   zero_data_retention boolean not null default false,
-  pii_redaction boolean not null default true,
+  pii_redaction boolean not null default false,
   local_only boolean not null default false,
   default_keigo text not null default 'polite',
   default_profile text not null default 'slack',

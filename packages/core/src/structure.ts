@@ -8,29 +8,29 @@ export function structureText(
   let next = text.trim();
 
   next = next
-    .replace(/(?:第一|首先)[，,、:\s]*/g, "\n1. ")
-    .replace(/(?:第二|其次)[，,、:\s]*/g, "\n2. ")
-    .replace(/(?:第三|最後)[，,、:\s]*/g, "\n3. ")
-    .replace(/(?:まず)[、,\s]*/g, "\n1. ")
-    .replace(/(?:次に)[、,\s]*/g, "\n2. ")
-    .replace(/(?:最後に)[、,\s]*/g, "\n3. ")
-    .replace(/\b(?:first|firstly)[,:\s]+/gi, "\n1. ")
-    .replace(/\b(?:second|secondly)[,:\s]+/gi, "\n2. ")
-    .replace(/\b(?:third|finally)[,:\s]+/gi, "\n3. ")
-    .replace(/\b(?:thứ nhất|đầu tiên)[,:\s]+/gi, "\n1. ")
-    .replace(/\b(?:thứ hai|tiếp theo)[,:\s]+/gi, "\n2. ")
-    .replace(/\b(?:thứ ba|cuối cùng)[,:\s]+/gi, "\n3. ")
+    .replace(/(?:第一|首先)[，,、:]+/g, "\n1. ")
+    .replace(/(?:第二|其次)[，,、:]+/g, "\n2. ")
+    .replace(/(?:第三|最後)[，,、:]+/g, "\n3. ")
+    .replace(/(?:まず)[、,]+/g, "\n1. ")
+    .replace(/(?:次に)[、,]+/g, "\n2. ")
+    .replace(/(?:最後に)[、,]+/g, "\n3. ")
+    .replace(/\b(?:first|firstly)[,:]+/gi, "\n1. ")
+    .replace(/\b(?:second|secondly)[,:]+/gi, "\n2. ")
+    .replace(/\b(?:third|finally)[,:]+/gi, "\n3. ")
+    .replace(/\b(?:thứ nhất|đầu tiên)[,:]+/gi, "\n1. ")
+    .replace(/\b(?:thứ hai|tiếp theo)[,:]+/gi, "\n2. ")
+    .replace(/\b(?:thứ ba|cuối cùng)[,:]+/gi, "\n3. ")
     .replace(/^\n/, "")
     .trim();
 
   if (lang === "en") {
-    next = next.replace(/\bi\b/g, "I");
-    next = next.replace(/(^|[.!?]\s+)([a-z])/g, (_, prefix: string, letter: string) => prefix + letter.toUpperCase());
-    if (next) next = next[0].toUpperCase() + next.slice(1);
+    next = next.replace(/(^|[^A-Za-z])i(?=[^A-Za-z]|$)/g, "$1I");
+    next = next.replace(/(^|[.!?]\s+)([a-z])(?![A-Z])/g, (_, prefix: string, letter: string) => prefix + letter.toUpperCase());
+    next = capitalizePreservingBrands(next, "en");
   }
   if (lang === "vi") {
     next = next.replace(/(^|[.!?]\s+)(\p{Ll})/gu, (_, prefix: string, letter: string) => prefix + letter.toLocaleUpperCase("vi-VN"));
-    if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
+    next = capitalizePreservingBrands(next, "vi");
   }
 
   const changes: TextChange[] = [];
@@ -43,4 +43,12 @@ export function structureText(
     });
   }
   return { text: next, changes };
+}
+
+function capitalizePreservingBrands(text: string, lang: "en" | "vi"): string {
+  if (!text) return text;
+  const first = text[0] ?? "";
+  const second = text[1] ?? "";
+  if (/[a-z]/.test(first) && /[A-Z]/.test(second)) return text;
+  return lang === "vi" ? first.toLocaleUpperCase("vi-VN") + text.slice(1) : first.toUpperCase() + text.slice(1);
 }

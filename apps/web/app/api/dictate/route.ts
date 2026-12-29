@@ -12,7 +12,7 @@ import {
   type VietnameseRegister,
 } from "@stypeless/core";
 import { maybeLlmPolish } from "@/lib/llm";
-import { getProviderHealth } from "@/lib/providers";
+import { getCachedProviderHealth } from "@/lib/providers";
 import { newId } from "@/lib/ids";
 import { sql } from "@/lib/db";
 import { json, requireViewer } from "@/lib/session";
@@ -35,7 +35,13 @@ export async function POST(request: Request) {
   const policies = await getPolicies();
   const glossary = await listGlossary(viewer);
   const sourceLang = (body.sourceLang as SourceLang) || sample?.lang || "auto";
-  const targetLang = (body.targetLang as Lang) || sample?.lang || "zh-TW";
+  const translate = Boolean(body.translate) || Boolean(sample && body.targetLang && body.targetLang !== sample.lang);
+  const explicitTarget = body.targetLang as Lang | undefined;
+  const targetLang = translate
+    ? explicitTarget || sample?.lang || "zh-TW"
+    : sourceLang === "auto"
+      ? undefined
+      : ((explicitTarget && explicitTarget === sourceLang ? explicitTarget : sourceLang) as Lang);
   const options = {
     sourceLang,
     targetLang,
@@ -44,30 +50,35 @@ export async function POST(request: Request) {
     profile: (body.profile as ProfileId) || sample?.profile || (policies.defaultProfile as ProfileId),
     glossary,
     redactPii: policies.piiRedaction,
-    translate: Boolean(body.translate) || targetLang !== (sample?.lang ?? sourceLang),
+    translate,
     structure: true,
   };
 
+  const pipelineStarted = Date.now();
   const result = runPipeline(raw, options);
   let polished = result.polished;
   let llmUsed = false;
   let provider = "rules";
   let mode: InferenceMode = "rules";
-  const health = await getProviderHealth();
+  let llmMs = 0;
+  const health = await getCachedProviderHealth();
   const wantsLlm = body.useLlm !== false;
   if (wantsLlm) {
     const llmLimited = await enforceRateLimit(viewer.sub, "llm", 15);
-    if (llmLimited) return llmLimited;
-    const llm = await maybeLlmPolish(polished, {
-      ...options,
-      glossaryHints: glossaryPromptHints(glossary),
-      localOnly: policies.localOnly || body.mode === "local-free",
-      mode: (body.mode as InferenceMode | "auto") || "auto",
-    });
-    polished = llm.text;
-    llmUsed = llm.used;
-    provider = llm.provider ?? "rules";
-    mode = llm.mode ?? health.mode;
+    const llmStarted = Date.now();
+    if (!llmLimited) {
+      const llm = await maybeLlmPolish(polished, {
+        ...options,
+        glossaryHints: glossaryPromptHints(glossary),
+        localOnly: policies.localOnly || body.mode === "local-free",
+        mode: (body.mode as InferenceMode | "auto") || "auto",
+      });
+      llmMs = Date.now() - llmStarted;
+      polished = llm.text;
+      llmUsed = llm.used;
+      provider = llm.provider ?? "rules";
+      mode = llm.mode ?? health.mode;
+    }
   }
 
   if (policies.piiRedaction) polished = redactPii(polished).text;
@@ -113,5 +124,14 @@ export async function POST(request: Request) {
     fallbackBanner: health.fallbackBanner,
     zdr: policies.zeroDataRetention,
     glossaryHints: glossaryPromptHints(glossary),
+    telemetry: {
+      modelWarm: health.localAsr.status === "healthy" || health.localLlm.status === "healthy",
+      audioFinalizeMs: Number(body.audioFinalizeMs ?? 0) || 0,
+      asrMs: Number(body.asrMs ?? 0) || 0,
+      llmMs,
+      pasteMs: 0,
+      totalStopToPasteMs: Date.now() - pipelineStarted + (Number(body.asrMs ?? 0) || 0),
+      llmProvider: provider,
+    },
   });
 }

@@ -8,6 +8,7 @@ import { normalizeSpokenNumbers } from "./numbers";
 import { redactPii } from "./pii";
 import { applyProfile, resolveProfile } from "./profiles";
 import { polishSystemPrompt } from "./prompts";
+import { protectSensitiveSpans } from "./protect";
 import { structureText } from "./structure";
 import { translateText } from "./translate";
 import type { Lang, PipelineOptions, PipelineResult, StageTrace, TextChange } from "./types";
@@ -33,25 +34,28 @@ function tidy(text: string, lang: Lang): string {
   }
   if (lang === "ja") {
     next = next
-      .replace(/ですね/g, "")
       .replace(/いたします(?=資料)/g, "いたします。")
       .replace(/\s{2,}/g, " ")
       .trim();
   }
   if (lang === "en") {
-    next = next.replace(/\bso\b/gi, "").replace(/\s{2,}/g, " ").trim();
-    if (next) next = next[0].toUpperCase() + next.slice(1);
+    next = next.replace(/\s{2,}/g, " ").trim();
+    if (next && !(/[a-z]/.test(next[0] ?? "") && /[A-Z]/.test(next[1] ?? ""))) {
+      next = next[0].toUpperCase() + next.slice(1);
+    }
   }
   if (lang === "vi") {
     next = next.normalize("NFC").replace(/\s{2,}/g, " ").trim();
-    if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
+    if (next && !(/[a-z]/.test(next[0] ?? "") && /[A-Z]/.test(next[1] ?? ""))) {
+      next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
+    }
   }
   return next;
 }
 
 export function runPipeline(rawInput: string, options: PipelineOptions = {}): PipelineResult {
   const started = now();
-  const raw = rawInput ?? "";
+  const raw = (rawInput ?? "").normalize("NFC");
   const detectedLang = detectLanguage(raw, options.sourceLang ?? "auto");
   const targetLang = options.targetLang ?? detectedLang;
   const glossary = options.glossary?.length ? options.glossary : DEFAULT_GLOSSARY;
@@ -73,6 +77,8 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
   };
 
   let text = raw.trim();
+  const protectedSpans = protectSensitiveSpans(text);
+  text = protectedSpans.text;
 
   text = runStage("glossary-asr", "Glossary ASR hints", text, () => {
     const result = applyGlossary(text, glossary);
@@ -101,7 +107,7 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
 
   text = runStage("numbers", "Spoken number normalization", text, () => normalizeSpokenNumbers(text));
 
-  if (detectedLang === "zh-TW" && options.normalizeZhTw !== false) {
+  if ((detectedLang === "zh-TW" || targetLang === "zh-TW") && options.normalizeZhTw !== false) {
     text = runStage("zhtw", "zh-TW normalization", text, () => {
       const result = normalizeZhTw(text);
       changes.push(...result.changes);
@@ -135,7 +141,7 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
 
   text = runStage("tidy", "Cleanup", text, () => tidy(text, detectedLang));
 
-  if (options.translate || targetLang !== detectedLang) {
+  if (options.translate && targetLang !== detectedLang) {
     text = runStage("translate", "Cross-language translation", text, () => {
       const result = translateText(text, detectedLang, targetLang);
       changes.push(...result.changes);
@@ -171,7 +177,9 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
     return result.text;
   });
 
-  if (options.redactPii !== false) {
+  text = protectedSpans.restore(text);
+
+  if (options.redactPii === true) {
     text = runStage("pii", "PII redaction", text, () => {
       const result = redactPii(text);
       changes.push(...result.changes);

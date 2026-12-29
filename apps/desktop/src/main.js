@@ -2,6 +2,7 @@ const { app, BrowserWindow, clipboard, globalShortcut, ipcMain, safeStorage, scr
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
+const { createClipboardRestoreController } = require("./clipboard-restore");
 
 const DEFAULTS = {
   studioUrl: process.env.STYLELESS_STUDIO_URL || process.env.VOXFORGE_STUDIO_URL || "http://127.0.0.1:3000",
@@ -44,6 +45,7 @@ let lastFrontApp = "";
 let asrChild = null;
 let asrStartPromise = null;
 let pasteQueue = Promise.resolve();
+const clipboardRestore = createClipboardRestoreController();
 let warmupSnapshot = {
   asr: "cold",
   llm: "cold",
@@ -174,6 +176,35 @@ async function probe(url) {
   }
 }
 
+function augmentedPath() {
+  const extras = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin"];
+  return [...extras, process.env.PATH || ""].filter(Boolean).join(path.delimiter);
+}
+
+function whisperLanguage(language) {
+  const value = String(language || "auto");
+  if (value === "zh-TW" || value === "zh-CN" || value === "zh-Hant" || value === "zh-Hans") return "zh";
+  return value;
+}
+
+function buildTranscribeForm(payload, bytes, language) {
+  const form = new FormData();
+  const mimeType = payload?.mimeType || "audio/wav";
+  form.set("file", new Blob([bytes], { type: mimeType }), payload?.filename || "speech.wav");
+  form.set("language", language || payload?.language || config.sourceLang || "auto");
+  form.set("mode", payload?.mode || config.mode || "local-free");
+  return form;
+}
+
+async function asrDaemonListening() {
+  try {
+    const response = await fetch("http://127.0.0.1:8178/health", { signal: AbortSignal.timeout(800) });
+    return response.status === 200 || response.status === 503;
+  } catch {
+    return false;
+  }
+}
+
 async function asrHealthy() {
   try {
     const response = await fetch("http://127.0.0.1:8178/health", { signal: AbortSignal.timeout(1200) });
@@ -187,9 +218,22 @@ async function asrHealthy() {
   return false;
 }
 
+async function waitForAsrReady(timeoutMs) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (await asrHealthy()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return false;
+}
+
 async function ensureAsrDaemon() {
   if (await asrHealthy()) return { started: false };
   if (asrStartPromise) return asrStartPromise;
+  if (await asrDaemonListening()) {
+    const ready = await waitForAsrReady(15000);
+    return ready ? { started: false } : { started: false, error: "local ASR daemon is still warming" };
+  }
   asrStartPromise = (async () => {
     const script = asrScriptPath();
     if (!script) {
@@ -197,17 +241,26 @@ async function ensureAsrDaemon() {
       return { started: false, error: "local ASR script missing" };
     }
     asrChild = spawn(process.execPath, [script], {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", STYLELESS_ASR_PORT: "8178" },
+      env: {
+        ...process.env,
+        PATH: augmentedPath(),
+        ELECTRON_RUN_AS_NODE: "1",
+        STYLELESS_ASR_PORT: "8178",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     asrChild.on("exit", () => {
       asrChild = null;
       asrStartPromise = null;
     });
-    const started = Date.now();
-    while (Date.now() - started < 15000) {
-      if (await asrHealthy()) return { started: true };
-      await new Promise((resolve) => setTimeout(resolve, 150));
+    if (await waitForAsrReady(15000)) return { started: true };
+    if (asrChild) {
+      try {
+        asrChild.kill();
+      } catch {
+        // already exited
+      }
+      asrChild = null;
     }
     asrStartPromise = null;
     return { started: false, error: "local ASR daemon did not become ready" };
@@ -312,6 +365,7 @@ function pasteClipboard() {
     const platform = process.platform;
     if (platform === "darwin") {
       if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+        systemPreferences.isTrustedAccessibilityClient(true);
         resolve({ ok: false, error: "accessibility_denied" });
         return;
       }
@@ -390,17 +444,26 @@ ipcMain.handle("commit-text", async (event, text) => {
   assertTrustedSender(event);
   const started = Date.now();
   const run = pasteQueue.then(async () => {
+    const generation = clipboardRestore.begin();
     const previousText = clipboard.readText();
     const previousHtml = clipboard.readHTML();
     const next = String(text ?? "");
     clipboard.writeText(next);
     const pasted = await pasteClipboard();
-    setTimeout(() => {
+    if (!pasted.ok) {
+      return {
+        ...pasted,
+        pasteMs: Date.now() - started,
+        clipboardPreserved: true,
+        hint: "Copied to clipboard — press Cmd+V to paste",
+      };
+    }
+    clipboardRestore.schedule(generation, () => {
       if (clipboard.readText() === next) {
         if (previousHtml) clipboard.write({ text: previousText, html: previousHtml });
         else clipboard.writeText(previousText);
       }
-    }, 700);
+    });
     return { ...pasted, pasteMs: Date.now() - started };
   });
   pasteQueue = run.catch(() => undefined);
@@ -467,19 +530,33 @@ ipcMain.handle("transcribe-audio", async (event, payload) => {
     : rawBuffer instanceof Uint8Array
       ? Buffer.from(rawBuffer)
       : Buffer.from(rawBuffer || []);
-  const form = new FormData();
-  const mimeType = payload?.mimeType || "audio/wav";
-  form.set("file", new Blob([bytes], { type: mimeType }), payload?.filename || "speech.wav");
-  form.set("language", payload?.language || config.sourceLang || "auto");
-  form.set("mode", payload?.mode || config.mode || "local-free");
   try {
-    const remote = await studioFetch("/api/transcribe", { method: "POST", body: form, timeoutMs: 60000 });
+    const remote = await studioFetch("/api/transcribe", {
+      method: "POST",
+      body: buildTranscribeForm(payload, bytes),
+      timeoutMs: 60000,
+    });
     if (remote.ok) return remote;
   } catch {
-    // Studio may be offline; talk to the warm local ASR daemon directly.
+    // Studio may be offline; talk to local ASR backends directly.
   }
   try {
-    const local = await fetch("http://127.0.0.1:8178/inference", { method: "POST", body: form, signal: AbortSignal.timeout(60000) });
+    const qwen = await fetch("http://127.0.0.1:8000/v1/audio/transcriptions", {
+      method: "POST",
+      body: buildTranscribeForm(payload, bytes),
+      signal: AbortSignal.timeout(60000),
+    });
+    const data = await qwen.json().catch(() => ({}));
+    if (qwen.ok) return { ok: true, status: qwen.status, data };
+  } catch {
+    // Qwen / mlx-audio is optional.
+  }
+  try {
+    const local = await fetch("http://127.0.0.1:8178/inference", {
+      method: "POST",
+      body: buildTranscribeForm(payload, bytes, whisperLanguage(payload?.language || config.sourceLang || "auto")),
+      signal: AbortSignal.timeout(60000),
+    });
     const data = await local.json().catch(() => ({}));
     return { ok: local.ok, status: local.status, data };
   } catch (error) {
@@ -488,23 +565,45 @@ ipcMain.handle("transcribe-audio", async (event, payload) => {
 });
 
 async function localDictate(payload = {}) {
-  const candidates = [
-    path.join(__dirname, "..", "..", "..", "packages", "core", "dist", "index.js"),
-    path.join(process.resourcesPath || "", "core", "index.js"),
-  ];
-  for (const candidate of candidates) {
-    if (!candidate || !fs.existsSync(candidate)) continue;
-    const core = await import(require("node:url").pathToFileURL(candidate).href);
-    const result = core.runPipeline(String(payload.text || ""), {
-      sourceLang: payload.sourceLang || "auto",
-      targetLang: payload.translate ? payload.targetLang : undefined,
-      profile: payload.profile || "slack",
-      translate: Boolean(payload.translate),
-      redactPii: false,
-    });
-    return { ok: true, status: 200, data: { ...result, polished: result.polished, mode: "rules", provider: "desktop-core" } };
+  const raw = String(payload.text || "");
+  try {
+    const candidates = [
+      path.join(__dirname, "..", "..", "..", "packages", "core", "dist", "bundle.mjs"),
+      path.join(process.resourcesPath || "", "core", "index.mjs"),
+      path.join(process.resourcesPath || "", "core", "bundle.mjs"),
+      path.join(__dirname, "..", "..", "..", "packages", "core", "dist", "index.js"),
+      path.join(process.resourcesPath || "", "core", "index.js"),
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || !fs.existsSync(candidate)) continue;
+      const core = await import(require("node:url").pathToFileURL(candidate).href);
+      const result = core.runPipeline(raw, {
+        sourceLang: payload.sourceLang || "auto",
+        targetLang: payload.translate ? payload.targetLang : undefined,
+        profile: payload.profile || "slack",
+        translate: Boolean(payload.translate),
+        redactPii: false,
+      });
+      return { ok: true, status: 200, data: { ...result, polished: result.polished, mode: "rules", provider: "desktop-core" } };
+    }
+  } catch (error) {
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        raw,
+        polished: raw,
+        mode: "rules",
+        provider: "desktop-raw-fallback",
+        error: error instanceof Error ? error.message : "core_fallback_failed",
+      },
+    };
   }
-  return { ok: false, status: 503, data: { error: "studio_unavailable" } };
+  return {
+    ok: true,
+    status: 200,
+    data: { raw, polished: raw, mode: "rules", provider: "desktop-raw-fallback" },
+  };
 }
 
 ipcMain.handle("dictate-text", async (event, payload) => {
@@ -520,7 +619,12 @@ ipcMain.handle("dictate-text", async (event, payload) => {
   } catch {
     // Fall through to the in-process rule engine so file:// HUD never depends on CORS or a live Next server.
   }
-  return localDictate(payload || {});
+  try {
+    return await localDictate(payload || {});
+  } catch {
+    const raw = String(payload?.text || "");
+    return { ok: true, status: 200, data: { raw, polished: raw, mode: "rules", provider: "desktop-raw-fallback" } };
+  }
 });
 
 ipcMain.handle("get-permissions", async (event) => {
@@ -536,7 +640,7 @@ ipcMain.handle("get-permissions", async (event) => {
 
 ipcMain.handle("open-setup-docs", async (event) => {
   assertTrustedSender(event);
-  await shell.openExternal("https://github.com/stephenyu-tw/Stypeless/blob/main/docs/RELEASE.md");
+  await shell.openExternal("https://github.com/stephenyu-tw/Stypeless/blob/main/README.md#100-local-0-api-cost");
   return { ok: true };
 });
 

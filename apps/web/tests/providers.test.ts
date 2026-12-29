@@ -70,4 +70,57 @@ describe("local provider health and routing", () => {
     expect(result.text).toContain("xin chào");
     expect(result.mode).toBe("local-free");
   });
+
+  it("caps Ollama num_predict and keeps later chunks when one chunk fails", async () => {
+    const bodies: Array<{ options?: { num_predict?: number }; messages?: Array<{ content?: string }> }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/chat")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        bodies.push(body);
+        const content = body.messages?.[1]?.content || "";
+        if (content.startsWith("AAAA")) return new Response("no", { status: 500 });
+        return new Response(JSON.stringify({ message: { content: `polished:${content.slice(0, 8)}` } }), { status: 200 });
+      }
+      throw new Error("offline");
+    });
+    const text = `${"A".repeat(6000)}${"B".repeat(100)}`;
+    const polished = await routePolish(text, {
+      sourceLang: "en",
+      targetLang: "en",
+      glossaryHints: "",
+      localOnly: true,
+      mode: "local-free",
+    });
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.every((body) => (body.options?.num_predict || 0) <= 4096)).toBe(true);
+    expect(polished.used).toBe(true);
+    expect(polished.text).toContain("A".repeat(20));
+    expect(polished.text).toContain("polished:");
+  });
+
+  it("chunks long Anthropic inputs instead of sending one capped request", async () => {
+    process.env.ANTHROPIC_API_KEY = "test-anthropic-key";
+    const bodies: Array<{ max_tokens?: number; messages?: Array<{ content?: string }> }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("api.anthropic.com")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        bodies.push(body);
+        return new Response(JSON.stringify({ content: [{ text: body.messages?.[0]?.content || "" }] }), { status: 200 });
+      }
+      throw new Error("offline");
+    });
+    const text = "word ".repeat(2000);
+    const polished = await routePolish(text, {
+      sourceLang: "en",
+      targetLang: "en",
+      glossaryHints: "",
+      localOnly: false,
+      mode: "cloud-turbo",
+    });
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.every((body) => (body.max_tokens || 0) <= 4096)).toBe(true);
+    expect(polished.provider).toBe("anthropic");
+  });
 });

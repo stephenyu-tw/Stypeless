@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { inspectSignature, assertHealthySignature, hasDeveloperIdSecrets } = require("./mac-sign");
+const { resolveAppleApiKeyPath } = require("./apple-api-key");
 
 function appleApiKeyReady() {
   return Boolean(
@@ -13,7 +14,51 @@ function appleIdReady() {
   );
 }
 
-exports.default = async function notarizeMaybe(context) {
+function notarizeOptions(appPath) {
+  const options = {
+    appBundleId: "app.stypeless.desktop",
+    appPath,
+  };
+  let cleanup = () => undefined;
+  if (appleApiKeyReady()) {
+    const resolved = resolveAppleApiKeyPath(process.env.APPLE_API_KEY);
+    cleanup = resolved.cleanup;
+    options.appleApiKey = resolved.keyPath;
+    options.appleApiKeyId = process.env.APPLE_API_KEY_ID;
+    options.appleApiIssuer = process.env.APPLE_API_ISSUER;
+  } else {
+    options.appleId = process.env.APPLE_ID;
+    options.appleIdPassword = process.env.APPLE_APP_SPECIFIC_PASSWORD;
+    options.teamId = process.env.APPLE_TEAM_ID;
+  }
+  return { options, cleanup };
+}
+
+async function notarizeArtifact(appPath) {
+  if (!appleApiKeyReady() && !appleIdReady()) {
+    throw new Error(
+      "Developer ID signing is configured but notarization secrets are missing. Set APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER.",
+    );
+  }
+
+  let notarize;
+  try {
+    ({ notarize } = require("@electron/notarize"));
+  } catch {
+    throw new Error("notarize: @electron/notarize is required when Apple signing secrets are present");
+  }
+
+  const { options, cleanup } = notarizeOptions(appPath);
+  try {
+    console.log(`notarize: submitting ${appPath} with notarytool`);
+    await notarize(options);
+    console.log(`notarize: stapling complete for ${appPath}`);
+  } finally {
+    cleanup();
+  }
+}
+
+async function notarizeMaybe(context) {
   const { electronPlatformName, appOutDir } = context;
   if (electronPlatformName !== "darwin") return;
 
@@ -39,34 +84,10 @@ exports.default = async function notarizeMaybe(context) {
     return;
   }
 
-  if (!appleApiKeyReady() && !appleIdReady()) {
-    throw new Error(
-      "Developer ID signing is configured but notarization secrets are missing. Set APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID, or APPLE_API_KEY + APPLE_API_KEY_ID + APPLE_API_ISSUER.",
-    );
-  }
+  await notarizeArtifact(appPath);
+}
 
-  let notarize;
-  try {
-    ({ notarize } = require("@electron/notarize"));
-  } catch {
-    throw new Error("notarize: @electron/notarize is required when Apple signing secrets are present");
-  }
-
-  const options = {
-    appBundleId: "app.stypeless.desktop",
-    appPath,
-  };
-  if (appleApiKeyReady()) {
-    options.appleApiKey = process.env.APPLE_API_KEY;
-    options.appleApiKeyId = process.env.APPLE_API_KEY_ID;
-    options.appleApiIssuer = process.env.APPLE_API_ISSUER;
-  } else {
-    options.appleId = process.env.APPLE_ID;
-    options.appleIdPassword = process.env.APPLE_APP_SPECIFIC_PASSWORD;
-    options.teamId = process.env.APPLE_TEAM_ID;
-  }
-
-  console.log(`notarize: submitting ${appPath} with notarytool`);
-  await notarize(options);
-  console.log("notarize: stapling complete");
-};
+exports.default = notarizeMaybe;
+exports.notarizeArtifact = notarizeArtifact;
+exports.appleApiKeyReady = appleApiKeyReady;
+exports.appleIdReady = appleIdReady;

@@ -52,4 +52,16 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - name: Verify packaged core fallback
-        run: test -f apps/desktop/release/linux-unpacked/resources/core/index.js
+        run: |
+          test -f apps/desktop/release/linux-unpacked/resources/core/bundle.mjs
+          test -f apps/desktop/release/linux-unpacked/resources/core/index.mjs || test -f apps/desktop/release/linux-unpacked/resources/core/bundle.mjs
+          node --input-type=module -e '
+            import { pathToFileURL } from "node:url";
+            const core = await import(pathToFileURL("apps/desktop/release/linux-unpacked/resources/core/bundle.mjs").href);
+            const result = core.runPipeline("测试", { targetLang: "zh-TW", sourceLang: "zh-TW" });
+            if (!String(result.polished || "").includes("測試")) {
+              console.error("packaged core pipeline failed", result);
+              process.exit(1);
+            }
+            console.log("packaged core runtime import ok:", result.polished);
+          '

@@ -388,12 +388,13 @@ async function chatOllama(
 ): Promise<string | null> {
   const parts = chunkForLlm(text);
   const outputs: string[] = [];
+  let used = false;
   for (const part of parts) {
     const polished = await chatOllamaOnce(part, options);
-    if (!polished) return outputs.length ? `${outputs.join("")}${part}` : null;
-    outputs.push(polished);
+    if (polished) used = true;
+    outputs.push(polished || part);
   }
-  return outputs.join(parts.length > 1 ? " " : "");
+  return used ? outputs.join("") : null;
 }
 
 async function chatOllamaOnce(
@@ -411,7 +412,7 @@ async function chatOllamaOnce(
         think: false,
         options: {
           temperature: 0.1,
-          num_predict: Math.max(128, Math.ceil(text.length * 2)),
+          num_predict: Math.min(4096, Math.max(128, Math.ceil(text.length * 2))),
         },
         messages: [
           { role: "system", content: systemFor(options) },
@@ -467,6 +468,22 @@ async function anthropicChat(
   text: string,
   options: PipelineOptions & { glossaryHints: string },
 ): Promise<string | null> {
+  const parts = chunkForLlm(text);
+  const outputs: string[] = [];
+  let used = false;
+  for (const part of parts) {
+    const polished = await anthropicChatOnce(apiKey, part, options);
+    if (polished) used = true;
+    outputs.push(polished || part);
+  }
+  return used ? outputs.join("") : null;
+}
+
+async function anthropicChatOnce(
+  apiKey: string,
+  text: string,
+  options: PipelineOptions & { glossaryHints: string },
+): Promise<string | null> {
   try {
     const response = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -477,7 +494,7 @@ async function anthropicChat(
       },
       body: JSON.stringify({
         model: "claude-3-5-haiku-latest",
-        max_tokens: 1200,
+        max_tokens: Math.min(4096, Math.max(1200, Math.ceil(text.length * 2))),
         system: systemFor(options),
         messages: [{ role: "user", content: text }],
       }),

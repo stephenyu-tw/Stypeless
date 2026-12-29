@@ -31,6 +31,11 @@ const state = {
 };
 
 let whisperChild = null;
+let shuttingDown = false;
+let restartDelayMs = 400;
+let restartTimer = null;
+let loading = null;
+let warmingUp = false;
 
 function which(bin) {
   const result = spawnSync(process.platform === "win32" ? "where" : "which", [bin], { encoding: "utf8" });
@@ -65,7 +70,7 @@ async function waitForHttp(url, timeoutMs = 20000) {
   while (Date.now() - started < timeoutMs) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(500) });
-      if (response.ok || response.status === 404) return true;
+      if (response.ok) return true;
     } catch {
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
@@ -82,9 +87,11 @@ async function startWhisperServer() {
   whisperChild.on("exit", (code) => {
     state.ready = false;
     state.modelWarm = false;
-    state.status = "failed";
-    state.lastError = `whisper-server exited with code ${code}`;
     whisperChild = null;
+    if (shuttingDown) return;
+    state.status = "restarting";
+    state.lastError = `whisper-server exited with code ${code}`;
+    scheduleWhisperRestart();
   });
   const ready = await waitForHttp(`http://127.0.0.1:${WHISPER_SERVER_PORT}/`);
   if (!ready) {
@@ -100,7 +107,28 @@ async function warmupInference() {
   return result;
 }
 
+function scheduleWhisperRestart() {
+  if (shuttingDown || detected.backend !== "whisper-server") return;
+  clearTimeout(restartTimer);
+  restartTimer = setTimeout(() => {
+    loadModel().catch((error) => {
+      state.status = "failed";
+      state.lastError = error instanceof Error ? error.message : "whisper-server restart failed";
+      scheduleWhisperRestart();
+    });
+  }, restartDelayMs);
+  restartDelayMs = Math.min(restartDelayMs * 2, 10000);
+}
+
 async function loadModel() {
+  if (loading) return loading;
+  loading = loadModelOnce().finally(() => {
+    loading = null;
+  });
+  return loading;
+}
+
+async function loadModelOnce() {
   const started = Date.now();
   state.status = "warming";
   state.ready = false;
@@ -120,6 +148,7 @@ async function loadModel() {
     if (!startedServer) {
       state.status = "failed";
       state.loadMs = Date.now() - started;
+      scheduleWhisperRestart();
       return;
     }
   } else if (detected.backend === "openai-compat") {
@@ -133,16 +162,20 @@ async function loadModel() {
     }
   }
 
-  state.ready = true;
+  warmingUp = true;
   try {
     await warmupInference();
+    state.ready = true;
     state.modelWarm = true;
     state.status = "warm";
+    restartDelayMs = 400;
   } catch (error) {
     state.ready = false;
     state.modelWarm = false;
     state.status = "failed";
     state.lastError = error instanceof Error ? error.message : "warmup inference failed";
+  } finally {
+    warmingUp = false;
   }
   state.loadMs = Date.now() - started;
 }
@@ -207,7 +240,7 @@ async function transcribe(fields, file) {
   const started = Date.now();
   state.requests += 1;
   if (state.modelWarm) state.warmRequests += 1;
-  if (!state.ready) {
+  if (!state.ready && !warmingUp) {
     const error = new Error(state.lastError || "local ASR model is not ready");
     error.status = 503;
     throw error;
@@ -236,12 +269,36 @@ async function transcribe(fields, file) {
   };
 }
 
-function json(res, status, body) {
+function corsOrigin(req) {
+  const origin = req.headers.origin || "";
+  if (!origin) return "http://127.0.0.1";
+  try {
+    const url = new URL(origin);
+    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return origin;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function corsHeaders(req) {
+  const origin = corsOrigin(req);
+  return origin
+    ? {
+        "access-control-allow-origin": origin,
+        "access-control-allow-headers": "content-type,authorization",
+        "access-control-allow-methods": "GET,POST,OPTIONS",
+        vary: "Origin",
+      }
+    : { vary: "Origin" };
+}
+
+function json(req, res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
-    "access-control-allow-origin": "*",
+    ...corsHeaders(req),
   });
   res.end(payload);
 }
@@ -255,25 +312,26 @@ async function readBody(req) {
 const server = createServer(async (req, res) => {
   try {
     if (req.method === "OPTIONS") {
-      res.writeHead(204, {
-        "access-control-allow-origin": "*",
-        "access-control-allow-headers": "content-type,authorization",
-        "access-control-allow-methods": "GET,POST,OPTIONS",
-      });
+      res.writeHead(204, corsHeaders(req));
       res.end();
       return;
     }
     const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
     if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/v1/health")) {
-      json(res, state.ready ? 200 : 503, { ok: state.ready, ready: state.ready, ...state });
+      json(req, res, state.ready ? 200 : 503, {
+        ok: state.ready,
+        ready: state.ready,
+        ...state,
+        status: state.ready ? state.status : state.status === "unavailable" || state.status === "failed" ? state.status : "warming",
+      });
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/models") {
       if (!state.ready) {
-        json(res, 503, { error: "model_not_ready", ready: false });
+        json(req, res, 503, { error: "model_not_ready", ready: false, status: "warming" });
         return;
       }
-      json(res, 200, {
+      json(req, res, 200, {
         object: "list",
         data: [{ id: state.model, object: "model", owned_by: "stypeless", warm: state.modelWarm }],
       });
@@ -282,38 +340,43 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/warmup") {
       if (!state.ready) await loadModel();
       if (!state.ready) {
-        json(res, 503, { ok: false, ready: false, error: state.lastError, ...state });
+        json(req, res, 503, { ok: false, ready: false, error: state.lastError, status: "warming", ...state });
         return;
       }
       const warm = await transcribe({ language: "en" }, { filename: "warmup.wav", bytes: silentWav({ durationMs: 400 }) });
-      json(res, 200, { ok: true, ready: true, ...state, warmup: warm });
+      json(req, res, 200, { ok: true, ready: true, ...state, warmup: warm });
       return;
     }
     if (req.method === "POST" && (url.pathname === "/v1/audio/transcriptions" || url.pathname === "/inference")) {
       if (!state.ready) {
-        json(res, 503, { error: "model_not_ready", ready: false, detail: state.lastError });
+        json(req, res, 503, { error: "model_not_ready", ready: false, status: "warming", detail: state.lastError });
         return;
       }
       const body = await readBody(req);
       const parsed = parseMultipart(body, req.headers["content-type"]);
       const result = await transcribe(parsed.fields, parsed.file);
-      json(res, 200, result);
+      json(req, res, 200, result);
       return;
     }
-    json(res, 404, { error: "not_found" });
+    json(req, res, 404, { error: "not_found" });
   } catch (error) {
-    json(res, error.status || 500, { error: error instanceof Error ? error.message : "asr_failed" });
+    json(req, res, error.status || 500, { error: error instanceof Error ? error.message : "asr_failed" });
   }
 });
 
-await loadModel();
 server.listen(PORT, HOST, () => {
   console.log(
     `stypeless-asr listening on http://${HOST}:${PORT} backend=${state.backend} ready=${state.ready} stub=${TEST_STUB} loadMs=${state.loadMs}`,
   );
+  loadModel().catch((error) => {
+    state.status = "failed";
+    state.lastError = error instanceof Error ? error.message : "model load failed";
+  });
 });
 
 function shutdown() {
+  shuttingDown = true;
+  clearTimeout(restartTimer);
   if (whisperChild) whisperChild.kill();
   server.close(() => process.exit(0));
 }

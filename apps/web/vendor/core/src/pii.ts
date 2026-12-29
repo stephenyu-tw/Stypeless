@@ -1,12 +1,15 @@
 import type { PiiMatch, TextChange } from "./types";
 
-const EMAIL = /\b[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,255}\.[A-Z]{2,24}\b/gi;
-const PHONE = /\+?\d[\d\s-]{7,16}\d/g;
-const TW_MOBILE = /\b09\d{2}[\s-]?\d{3}[\s-]?\d{3}\b/g;
-const CARD = /\b\d(?:[ -]?\d){12,18}\b/g;
-const API_KEY =
-  /\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,})\b/g;
 const TW_ID = /\b[A-Z][12]\d{8}\b/g;
+
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+}
+
+function pushMatch(matches: PiiMatch[], kind: PiiMatch["kind"], text: string, start: number, end: number) {
+  const value = text.slice(start, end);
+  matches.push({ kind, value, start, end, masked: mask(kind, value) });
+}
 
 function findEmailsLinear(text: string): PiiMatch[] {
   const matches: PiiMatch[] = [];
@@ -91,20 +94,142 @@ function collect(text: string, regex: RegExp, kind: PiiMatch["kind"], accept?: (
   return matches;
 }
 
+function takeToken(text: string, start: number, pred: (ch: string) => boolean, max = 256): number {
+  let end = start;
+  while (end < text.length && end - start < max && pred(text[end] ?? "")) end += 1;
+  return end;
+}
+
+function findApiKeysLinear(text: string): PiiMatch[] {
+  const matches: PiiMatch[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (i > 0 && isWordChar(text[i - 1])) {
+      i += 1;
+      continue;
+    }
+    let end = -1;
+    if (text.startsWith("sk-", i)) {
+      end = takeToken(text, i + 3, (ch) => /[A-Za-z0-9]/.test(ch));
+      if (end - (i + 3) < 16) end = -1;
+    } else if (text.startsWith("ghp_", i)) {
+      end = takeToken(text, i + 4, (ch) => /[A-Za-z0-9]/.test(ch));
+      if (end - (i + 4) < 20) end = -1;
+    } else if (text.startsWith("xox", i) && "baprs".includes(text[i + 3] ?? "") && text[i + 4] === "-") {
+      end = takeToken(text, i + 5, (ch) => /[A-Za-z0-9-]/.test(ch));
+      if (end - (i + 5) < 10) end = -1;
+    } else if (text.startsWith("AKIA", i) && /^[0-9A-Z]{16}$/.test(text.slice(i + 4, i + 20))) {
+      end = i + 20;
+    } else if (text.startsWith("Bearer", i) && /\s/.test(text[i + 6] ?? "")) {
+      let tokenStart = i + 6;
+      while (tokenStart < text.length && /\s/.test(text[tokenStart] ?? "")) tokenStart += 1;
+      end = takeToken(text, tokenStart, (ch) => /[A-Za-z0-9._-]/.test(ch));
+      if (end - tokenStart < 16) end = -1;
+    } else if (text.startsWith("eyJ", i)) {
+      const first = takeToken(text, i, (ch) => /[A-Za-z0-9_-]/.test(ch));
+      if (first - i >= 13 && text[first] === ".") {
+        const second = takeToken(text, first + 1, (ch) => /[A-Za-z0-9._-]/.test(ch));
+        if (second - (first + 1) >= 10) end = second;
+      }
+    }
+    if (end > i && (end === text.length || !isWordChar(text[end]))) {
+      pushMatch(matches, "api_key", text, i, end);
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return matches;
+}
+
+function findCardsLinear(text: string): PiiMatch[] {
+  const matches: PiiMatch[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (!/\d/.test(text[i] ?? "") || (i > 0 && isWordChar(text[i - 1]))) {
+      i += 1;
+      continue;
+    }
+    let end = i;
+    let digits = 0;
+    while (end < text.length && digits < 19) {
+      const ch = text[end] ?? "";
+      if (/\d/.test(ch)) {
+        digits += 1;
+        end += 1;
+        continue;
+      }
+      if ((ch === " " || ch === "-") && /\d/.test(text[end + 1] ?? "")) {
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    if (digits >= 13 && digits <= 19 && (end === text.length || !isWordChar(text[end])) && luhnValid(text.slice(i, end))) {
+      pushMatch(matches, "credit_card", text, i, end);
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return matches;
+}
+
+function findPhonesLinear(text: string): PiiMatch[] {
+  const matches: PiiMatch[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const startsPlus = text[i] === "+" && /\d/.test(text[i + 1] ?? "");
+    if (!startsPlus && !/\d/.test(text[i] ?? "")) {
+      i += 1;
+      continue;
+    }
+    if (i > 0 && isWordChar(text[i - 1]) && !startsPlus) {
+      i += 1;
+      continue;
+    }
+    let end = startsPlus ? i + 1 : i;
+    let digits = 0;
+    while (end < text.length && digits < 16) {
+      const ch = text[end] ?? "";
+      if (/\d/.test(ch)) {
+        digits += 1;
+        end += 1;
+        continue;
+      }
+      if ((ch === " " || ch === "-") && /\d/.test(text[end + 1] ?? "")) {
+        end += 1;
+        continue;
+      }
+      break;
+    }
+    const value = text.slice(i, end);
+    const twMobile = /^09\d{2}[\s-]?\d{3}[\s-]?\d{3}$/.test(value);
+    if ((twMobile || digits >= 8) && (end === text.length || !/\d/.test(text[end] ?? ""))) {
+      pushMatch(matches, "phone", text, i, end);
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  return matches;
+}
+
 export function findPii(text: string): PiiMatch[] {
   const found = [
     ...findEmailsLinear(text),
-    ...collect(text, API_KEY, "api_key"),
+    ...findApiKeysLinear(text),
     ...collect(text, TW_ID, "tw_national_id", isValidTaiwanId),
-    ...collect(text, CARD, "credit_card", luhnValid),
-    ...collect(text, TW_MOBILE, "phone"),
-    ...collect(text, PHONE, "phone", (value) => value.replace(/\D/g, "").length >= 8),
+    ...findCardsLinear(text),
+    ...findPhonesLinear(text),
   ].sort((a, b) => a.start - b.start || b.end - a.end);
 
   const deduped: PiiMatch[] = [];
+  let coveredUntil = -1;
   for (const match of found) {
-    if (deduped.some((prev) => match.start < prev.end && match.end > prev.start)) continue;
+    if (match.start < coveredUntil) continue;
     deduped.push(match);
+    coveredUntil = match.end;
   }
   return deduped;
 }

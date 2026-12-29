@@ -155,9 +155,19 @@ jobs:
           while IFS= read -r core; do
             echo "found $core"
             found=1
-          done < <(find apps/desktop/release -path '*/resources/core/index.js' -o -path '*/Resources/core/index.js')
+            node --input-type=module -e '
+              import { pathToFileURL } from "node:url";
+              const core = await import(pathToFileURL(process.argv[1]).href);
+              const result = core.runPipeline("测试", { targetLang: "zh-TW", sourceLang: "zh-TW" });
+              if (!String(result.polished || "").includes("測試")) {
+                console.error("packaged core pipeline failed", result);
+                process.exit(1);
+              }
+              console.log("packaged core runtime import ok:", result.polished);
+            ' "$core"
+          done < <(find apps/desktop/release -path '*/resources/core/bundle.mjs' -o -path '*/Resources/core/bundle.mjs' -o -path '*/resources/core/index.mjs' -o -path '*/Resources/core/index.mjs')
           if [[ "$found" != "1" ]]; then
-            echo "resources/core/index.js missing from packaged app"
+            echo "self-contained resources/core bundle missing from packaged app"
             find apps/desktop/release -maxdepth 4 -type d | head
             exit 1
           fi

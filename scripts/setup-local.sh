@@ -75,10 +75,12 @@ Local ASR options (pick one):
 2) Lightweight laptop ASR — Qwen3-ASR-0.6B
      python -m mlx_audio.server --model mlx-community/Qwen3-ASR-0.6B-8bit --port 8001
 
-3) Universal fallback — whisper.cpp large-v3-turbo on port 8178
+3) Universal fallback — whisper.cpp large-v3-turbo on port 8179
+     # Keep native whisper-server off 8178; the Stypeless daemon listens on 8178
+     # and forwards to WHISPER_SERVER_PORT (default 8179).
      git clone https://github.com/ggerganov/whisper.cpp
      cd whisper.cpp && cmake -B build && cmake --build build -j
-     ./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --port 8178
+     ./build/bin/whisper-server -m models/ggml-large-v3-turbo.bin --port 8179
 
 Language specialists:
   Vietnamese: g-group-ai-lab/gipformer-65M-rnnt or vinai/PhoWhisper-large

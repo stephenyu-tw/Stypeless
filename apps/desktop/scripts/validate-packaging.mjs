@@ -20,10 +20,16 @@ if (build.afterPack !== "scripts/after-pack.js") errors.push("afterPack must sea
 if (!pkg.scripts?.prepack?.includes("packages/core") || !pkg.scripts?.predist?.includes("packages/core")) {
   errors.push("desktop pack/dist must build packages/core first");
 }
+if (!pkg.scripts?.prepack?.includes("bundle-core") || !pkg.scripts?.predist?.includes("bundle-core")) {
+  errors.push("desktop pack/dist must bundle a self-contained core with opencc-js");
+}
 if (!JSON.stringify(build.extraResources ?? []).includes("packages/core/dist")) {
   errors.push("extraResources must copy packages/core/dist for offline desktop fallback");
 }
 if (build.afterSign !== "scripts/notarize.js") errors.push("afterSign must run the notarize hook");
+if (build.afterAllArtifactBuild !== "scripts/after-all-artifact-build.js") {
+  errors.push("afterAllArtifactBuild must notarize and staple the DMG");
+}
 if (build.mac?.notarize !== false) errors.push("mac.notarize must be false so afterSign is the only notarization path");
 if (build.directories?.buildResources !== "build") errors.push("buildResources must point at apps/desktop/build");
 

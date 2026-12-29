@@ -45,6 +45,7 @@
       </div>
       <div class="muted" id="app">Detecting app…</div>
     </div>
+    <script src="hud-helpers.js"></script>
     <script>
       const status = document.getElementById("status");
       const appLabel = document.getElementById("app");
@@ -56,6 +57,7 @@
       const canvas = document.getElementById("wave");
       const ctx = canvas.getContext("2d");
       let listening = false;
+      let session = "idle";
       let config = {};
       let media;
       let audioCtx;
@@ -65,7 +67,11 @@
       let progressiveTimer;
       let lastPartial = "";
       let progressiveBusy = false;
+      let progressivePromise = Promise.resolve();
+      let lastAsrStatus = 0;
+      let lastAsrError = "";
       const LANG = { auto: "AUTO", "zh-TW": "ZH", en: "EN", ja: "JA", vi: "VI" };
+      const joinTranscriptSegments = window.StypelessHud.joinTranscriptSegments;
 
       function downsampleTo16k(input, inputRate) {
         if (inputRate === 16000) return input;
@@ -149,9 +155,10 @@
       }
 
       async function transcribePcm(incremental) {
-        if (!pcmChunks.length || !audioCtx) return { text: "", latencyMs: 0 };
-        const slice = incremental ? pcmChunks.slice(sentChunks) : pcmChunks;
-        if (!slice.length) return { text: lastPartial, latencyMs: 0 };
+        if (!pcmChunks.length || !audioCtx) return { text: "", latencyMs: 0, ok: false, status: lastAsrStatus };
+        const endIdx = pcmChunks.length;
+        const slice = incremental ? pcmChunks.slice(sentChunks, endIdx) : pcmChunks.slice(0, endIdx);
+        if (!slice.length) return { text: "", latencyMs: 0, ok: true, status: 200 };
         const wav = encodeWav(slice, audioCtx.sampleRate);
         const result = await window.stypeless.transcribe({
           buffer: wav,
@@ -160,11 +167,16 @@
           language: config.sourceLang || "auto",
           mode: config.mode || "local-free",
         });
-        if (incremental) sentChunks = pcmChunks.length;
+        lastAsrStatus = result?.status || 0;
+        lastAsrError = result?.data?.error || result?.data?.detail || "";
+        if (incremental && result?.ok) sentChunks = endIdx;
         return {
           text: result?.data?.text || "",
           latencyMs: result?.data?.latencyMs || 0,
           modelWarm: Boolean(result?.data?.modelWarm),
+          ok: Boolean(result?.ok),
+          status: lastAsrStatus,
+          error: lastAsrError,
         };
       }
 
@@ -191,16 +203,34 @@
       async function progressiveTick() {
         if (!listening || !pcmChunks.length || progressiveBusy) return;
         progressiveBusy = true;
-        try {
-          const partial = await transcribePcm(true);
-          if (partial.text) {
-            lastPartial = `${lastPartial} ${partial.text}`.trim();
-            status.textContent = lastPartial.slice(0, 48);
+        progressivePromise = (async () => {
+          try {
+            const partial = await transcribePcm(true);
+            if (partial.text) {
+              lastPartial = joinTranscriptSegments(lastPartial, partial.text);
+              status.textContent = lastPartial.slice(0, 48);
+            }
+          } catch {
+            // keep recording even if a partial chunk fails
+          } finally {
+            progressiveBusy = false;
           }
+        })();
+        await progressivePromise;
+      }
+
+      async function releaseCapture() {
+        try {
+          worklet?.disconnect();
         } catch {
-          // keep recording even if a partial chunk fails
-        } finally {
-          progressiveBusy = false;
+          // already disconnected
+        }
+        media?.getTracks().forEach((track) => track.stop());
+        media = undefined;
+        worklet = undefined;
+        if (audioCtx) {
+          await audioCtx.close().catch(() => undefined);
+          audioCtx = undefined;
         }
       }
 
@@ -210,31 +240,35 @@
         });
         try {
           media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-        } catch {
-          status.textContent = "Microphone permission denied";
-          return;
+          audioCtx = new AudioContext();
+          await audioCtx.resume();
+          await audioCtx.audioWorklet.addModule("pcm-worklet.js");
+          const source = audioCtx.createMediaStreamSource(media);
+          worklet = new AudioWorkletNode(audioCtx, "pcm-capture");
+          const silent = audioCtx.createGain();
+          silent.gain.value = 0;
+          pcmChunks = [];
+          sentChunks = 0;
+          lastPartial = "";
+          lastAsrStatus = 0;
+          lastAsrError = "";
+          worklet.port.onmessage = (event) => {
+            pcmChunks.push(new Float32Array(event.data));
+          };
+          source.connect(worklet);
+          worklet.connect(silent);
+          silent.connect(audioCtx.destination);
+          progressiveTimer = setInterval(progressiveTick, 2500);
+          listening = true;
+          status.textContent = "Listening…";
+          status.classList.add("live");
+          detect.catch(() => undefined);
+        } catch (error) {
+          await releaseCapture();
+          listening = false;
+          status.classList.remove("live");
+          status.textContent = error && error.name === "NotAllowedError" ? "Microphone permission denied" : "Could not start microphone";
         }
-        audioCtx = new AudioContext();
-        await audioCtx.resume();
-        await audioCtx.audioWorklet.addModule("pcm-worklet.js");
-        const source = audioCtx.createMediaStreamSource(media);
-        worklet = new AudioWorkletNode(audioCtx, "pcm-capture");
-        const silent = audioCtx.createGain();
-        silent.gain.value = 0;
-        pcmChunks = [];
-        sentChunks = 0;
-        lastPartial = "";
-        worklet.port.onmessage = (event) => {
-          pcmChunks.push(new Float32Array(event.data));
-        };
-        source.connect(worklet);
-        worklet.connect(silent);
-        silent.connect(audioCtx.destination);
-        progressiveTimer = setInterval(progressiveTick, 2500);
-        listening = true;
-        status.textContent = "Listening…";
-        status.classList.add("live");
-        detect.catch(() => undefined);
       }
 
       async function stopListening() {
@@ -242,39 +276,84 @@
         listening = false;
         status.classList.remove("live");
         clearInterval(progressiveTimer);
-        worklet?.disconnect();
+        try {
+          worklet?.disconnect();
+        } catch {
+          // already disconnected
+        }
         media?.getTracks().forEach((track) => track.stop());
         const audioFinalizeMs = Date.now() - stopStarted;
         status.textContent = "Transcribing…";
-        const asr = await transcribePcm(true);
+        await progressivePromise.catch(() => undefined);
+        let asr = { text: "", latencyMs: 0, modelWarm: false, status: lastAsrStatus, error: lastAsrError };
+        try {
+          asr = await transcribePcm(true);
+        } catch {
+          asr = { ...asr, status: lastAsrStatus || 503, error: lastAsrError || "asr_unavailable" };
+        }
         await audioCtx?.close().catch(() => undefined);
-        const raw = `${lastPartial} ${asr.text || ""}`.trim();
+        audioCtx = undefined;
+        media = undefined;
+        worklet = undefined;
+        const raw = joinTranscriptSegments(lastPartial, asr.text || "");
         if (!raw) {
-          status.textContent = "No transcript";
+          const unavailable = asr.status === 503 || /not[_ ]ready|unavailable|not running/i.test(asr.error || lastAsrError);
+          status.textContent = unavailable
+            ? "Local speech model not running — open Settings for setup"
+            : "No transcript";
           return;
         }
         status.textContent = "Polishing…";
-        const data = await polish(raw, { asrMs: asr.latencyMs, audioFinalizeMs });
-        const paste = await window.stypeless.commitText(data.polished || raw);
+        let polished = raw;
+        let llmMs = 0;
+        try {
+          const data = await polish(raw, { asrMs: asr.latencyMs, audioFinalizeMs });
+          polished = data.polished || raw;
+          llmMs = data.telemetry?.llmMs || 0;
+        } catch {
+          polished = raw;
+        }
+        const paste = await window.stypeless.commitText(polished);
         const totalStopToPasteMs = Date.now() - stopStarted;
         latencyLabel.textContent = `${totalStopToPasteMs} ms`;
         console.log("stypeless-latency", {
           modelWarm: Boolean(asr.modelWarm),
           audioFinalizeMs,
           asrMs: asr.latencyMs,
-          llmMs: data.telemetry?.llmMs || 0,
+          llmMs,
           pasteMs: paste?.pasteMs || 0,
           totalStopToPasteMs,
         });
-        status.textContent = paste?.ok ? "Pasted into active app" : `Paste failed: ${paste?.error || "unknown"}`;
+        if (paste?.ok) status.textContent = "Pasted into active app";
+        else if (paste?.clipboardPreserved) status.textContent = "Copied to clipboard — press Cmd+V to paste";
+        else status.textContent = `Paste failed: ${paste?.error || "unknown"}`;
       }
 
       async function toggle() {
-        if (listening) {
-          await stopListening();
+        if (session === "starting" || session === "stopping") return;
+        if (session === "listening" || listening) {
+          session = "stopping";
+          try {
+            await stopListening();
+          } catch {
+            await releaseCapture();
+            status.textContent = "Dictation failed";
+          } finally {
+            listening = false;
+            session = "idle";
+            status.classList.remove("live");
+          }
           return;
         }
-        await startListening();
+        session = "starting";
+        try {
+          await startListening();
+          session = listening ? "listening" : "idle";
+        } catch {
+          await releaseCapture();
+          listening = false;
+          session = "idle";
+        }
       }
 
       window.stypeless.getConfig().then(applyConfig);

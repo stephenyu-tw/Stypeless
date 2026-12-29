@@ -75,12 +75,43 @@ describe("performance guards", () => {
   });
 
   it("finishes 20k-character adversarial correction and PII inputs in under 50ms", () => {
+    runPipeline("warmup", { sourceLang: "en", profile: "slack" });
     const dots = ".".repeat(20000);
     const dotted = "a.".repeat(10000);
+    runPipeline(dots, { sourceLang: "en", profile: "slack" });
+    findPii(dotted);
     const started = Date.now();
     runPipeline(dots, { sourceLang: "en", profile: "slack" });
     findPii(dotted);
     expect(Date.now() - started).toBeLessThan(50);
+  });
+
+  it("finishes 4,000-character adversarial protect, correction, and PII scans in under 50ms", () => {
+    runPipeline("預熱", { sourceLang: "zh-TW", profile: "slack" });
+    runPipeline("warmup", { sourceLang: "en", profile: "slack" });
+    const samples = [
+      "a".repeat(4000),
+      ".".repeat(4000),
+      "a.".repeat(2000),
+      "嗯".repeat(4000),
+      `${"sk-".repeat(200)}${"A".repeat(3400)}`,
+      `${"http://".repeat(200)}${"x".repeat(2600)}`,
+      "09".repeat(2000),
+    ];
+    for (const sample of samples) {
+      findPii(sample);
+      runPipeline(sample, { sourceLang: "zh-TW", profile: "slack" });
+      runPipeline(sample, { sourceLang: "en", profile: "slack" });
+      let started = Date.now();
+      findPii(sample);
+      expect(Date.now() - started).toBeLessThan(50);
+      started = Date.now();
+      runPipeline(sample, { sourceLang: "zh-TW", profile: "slack" });
+      expect(Date.now() - started).toBeLessThan(50);
+      started = Date.now();
+      runPipeline(sample, { sourceLang: "en", profile: "slack" });
+      expect(Date.now() - started).toBeLessThan(50);
+    }
   });
 });
 

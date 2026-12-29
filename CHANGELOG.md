@@ -4,6 +4,13 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+- Desktop HUD incremental transcription no longer drops audio captured during an in-flight request, repeats the previous partial, or inserts spaces between adjacent Chinese/Japanese segments.
+- Packaged desktop offline fallback now loads a self-contained `@stypeless/core` bundle that includes `opencc-js`.
+- Desktop ASR falls back to local Qwen (`:8000`) and whisper.cpp (`:8178`), Finder-launched apps can find Homebrew binaries, and a missing model shows a setup hint instead of a bare “No transcript”.
+- Failed paste-back keeps the dictated text on the clipboard and asks macOS for Accessibility permission.
+- Release DMGs are notarized and stapled after they are built, and `APPLE_API_KEY` accepts either a `.p8` path or key contents.
+
 ## [0.2.0] - 2026-12-28
 
 ### Fixed

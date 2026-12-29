@@ -97,6 +97,14 @@ describe("local ASR refuses fake transcripts without a real model", () => {
     assert.equal(payload.error, "model_not_ready");
     assert.equal(payload.text, undefined);
   });
+
+  it("listens immediately and rejects non-local CORS origins", async () => {
+    const health = await fetch(`${origin}/health`, { headers: { origin: "https://evil.example" } });
+    assert.equal(health.status, 503);
+    assert.equal(health.headers.get("access-control-allow-origin"), null);
+    const local = await fetch(`${origin}/health`, { headers: { origin: "http://127.0.0.1:3000" } });
+    assert.equal(local.headers.get("access-control-allow-origin"), "http://127.0.0.1:3000");
+  });
 });
 
 async function transcribe(origin, language) {

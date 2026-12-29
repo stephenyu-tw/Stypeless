@@ -67,7 +67,7 @@ git push origin vX.Y.Z
 
 Tagged public releases (`vX.Y.Z`) **fail** unless Developer ID and notarization secrets are present. `workflow_dispatch` and local builds without those secrets still produce a **fully ad-hoc sealed** `.app` (`codesign --sign -` after pack) so `codesign --verify --deep --strict` succeeds. Ad-hoc builds are for internal testing only; Gatekeeper on a clean Mac still requires Developer ID + notarization for a normal double-click install.
 
-Notarization uses a single path: `afterSign` + `@electron/notarize` / `notarytool`. electron-builder's built-in `mac.notarize` is disabled to avoid a duplicate submission.
+Notarization uses `@electron/notarize` / `notarytool`. electron-builder's built-in `mac.notarize` is disabled to avoid a duplicate submission. `afterSign` notarizes and staples the `.app`. After the DMG is created, `afterAllArtifactBuild` notarizes and staples the `.dmg` as well so Gatekeeper and `stapler validate` succeed on the downloaded disk image.
 
 Configure these GitHub Actions secrets for a notarized release:
 
@@ -96,11 +96,11 @@ base64 -i DeveloperIDApplication.p12 | pbcopy
 
 | Secret | Purpose |
 | --- | --- |
-| `APPLE_API_KEY` | Contents of the `.p8` key, or a path provided by the runner secret |
+| `APPLE_API_KEY` | Path to the `.p8` file, **or** the key file contents. If the secret is key content rather than a path, the notarize hook writes it to a temporary `.p8` file and passes that path to `notarytool`. |
 | `APPLE_API_KEY_ID` | Key ID |
 | `APPLE_API_ISSUER` | Issuer UUID |
 
-When `CSC_LINK` is present, electron-builder signs the app and nested helpers/frameworks with Hardened Runtime and `entitlements.mac.plist` (microphone / audio-input, Apple Events, JIT). `afterSign` then submits with `notarytool` via `@electron/notarize` and staples the ticket.
+When `CSC_LINK` is present, electron-builder signs the app and nested helpers/frameworks with Hardened Runtime and `entitlements.mac.plist` (microphone / audio-input, Apple Events, JIT). `afterSign` then submits the `.app` with `notarytool` via `@electron/notarize` and staples the ticket. `afterAllArtifactBuild` repeats that submission for each `.dmg`.
 
 Release jobs verify:
 

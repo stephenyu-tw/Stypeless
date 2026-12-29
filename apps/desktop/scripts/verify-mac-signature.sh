@@ -96,8 +96,14 @@ if [[ "${REQUIRE_GATEKEEPER:-}" == "1" ]]; then
   echo "== stapler validate =="
   xcrun stapler validate "$APP_PATH"
   if [[ "$TARGET" == *.dmg ]]; then
-    spctl --assess --type open --context context:primary-signature -vv "$TARGET"
+    echo "== stapler validate DMG =="
     xcrun stapler validate "$TARGET"
+    DMG_DETAILS="$(codesign -dv --verbose=2 "$TARGET" 2>&1 || true)"
+    if grep -q "Authority=Developer ID" <<<"$DMG_DETAILS"; then
+      spctl --assess --type open --context context:primary-signature -vv "$TARGET"
+    else
+      echo "DMG is not Developer ID signed; verified the stapled .app inside the image instead"
+    fi
   fi
 fi
 

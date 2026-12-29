@@ -38,15 +38,32 @@ describe("clipboard restore controller", () => {
     const controller = createClipboardRestoreController();
     let restored = 0;
     const first = controller.begin();
-    controller.schedule(first, () => {
+    controller.schedule(first.generation ?? first, () => {
       restored += 1;
     }, 30);
     const second = controller.begin();
-    controller.schedule(second, () => {
+    controller.schedule(second.generation ?? second, () => {
       restored += 10;
     }, 30);
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(restored, 10);
+  });
+
+  it("reuses the original clipboard snapshot across a rapid double paste", async () => {
+    const controller = createClipboardRestoreController();
+    let clipboard = "ORIGINAL";
+    const paste = (text) => {
+      const { generation, snapshot } = controller.begin(() => ({ text: clipboard, html: "" }));
+      clipboard = text;
+      controller.schedule(generation, () => {
+        if (clipboard === text) clipboard = snapshot.text;
+      }, 200);
+    };
+    paste("DICTATION_A");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    paste("DICTATION_B");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(clipboard, "ORIGINAL");
   });
 });
 
@@ -76,5 +93,12 @@ describe("desktop fallback wiring", () => {
     assert.match(main, /bundle\.mjs/);
     assert.match(main, /README\.md#100-local-0-api-cost/);
     assert.match(main, /asrChild\.kill\(\)/);
+    assert.match(main, /status === "unavailable"/);
+    assert.match(main, /after\.status === "warming"/);
+    const settings = readFileSync(resolve(root, "src/settings.html"), "utf8");
+    assert.match(settings, /Open Local Setup Guide/);
+    assert.match(settings, /openSetupDocs/);
+    assert.match(settings, /brew install ollama whisper-cpp/);
+    assert.doesNotMatch(settings, /bash scripts\/setup-local\.sh/);
   });
 });

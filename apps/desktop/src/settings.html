@@ -56,8 +56,13 @@
             <option value="qwen3-swallow:32b">Qwen3 Swallow 32B</option>
           </select>
         </label>
-        <p>One command: <code>bash scripts/setup-local.sh</code> or <code>powershell -File scripts/setup-local.ps1</code></p>
-        <button id="copySetup">Copy setup command</button>
+        <p>Install local models with Homebrew and Ollama:</p>
+        <pre id="setupCommands">brew install ollama whisper-cpp
+ollama pull qwen3:8b
+# Download a whisper.cpp model, then:
+# export WHISPER_CPP_MODEL=/path/to/ggml-large-v3-turbo.bin</pre>
+        <button id="openSetupGuide">Open Local Setup Guide</button>
+        <button id="copySetup">Copy setup commands</button>
         <button id="warmupNow">Warm local models now</button>
       </section>
       <section id="cloud">
@@ -132,9 +137,11 @@
         $("ax").textContent = permissions.accessibility;
       }
 
+      $("openSetupGuide").onclick = async () => {
+        await window.stypeless.openSetupDocs();
+      };
       $("copySetup").onclick = async () => {
-        const command = navigator.platform.includes("Win") ? "powershell -File scripts/setup-local.ps1" : "bash scripts/setup-local.sh";
-        await navigator.clipboard.writeText(command);
+        await navigator.clipboard.writeText($("setupCommands").textContent || "");
       };
       $("warmupNow").onclick = async () => {
         $("warm").textContent = "warming…";

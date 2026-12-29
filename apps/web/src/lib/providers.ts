@@ -364,7 +364,27 @@ export async function routePolish(
   return { text, used: false, provider: "rules", mode: "rules", latencyMs: Date.now() - started };
 }
 
-function chunkForLlm(text: string, size = 6000): string[] {
+function isCjkChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3400 && code <= 0x9fff) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xff66 && code <= 0xff9d)
+  );
+}
+
+function joinLlmChunks(parts: string[]): string {
+  return parts.reduce((left, right) => {
+    if (!left) return right;
+    if (!right) return left;
+    if (/\s$/.test(left) || /^\s/.test(right)) return `${left}${right}`;
+    if (isCjkChar(left[left.length - 1] ?? "") && isCjkChar(right[0] ?? "")) return `${left}${right}`;
+    return `${left} ${right}`;
+  }, "");
+}
+
+function chunkForLlm(text: string, size = 2500): string[] {
   if (text.length <= size) return [text];
   const chunks: string[] = [];
   let rest = text;
@@ -394,7 +414,7 @@ async function chatOllama(
     if (polished) used = true;
     outputs.push(polished || part);
   }
-  return used ? outputs.join("") : null;
+  return used ? joinLlmChunks(outputs) : null;
 }
 
 async function chatOllamaOnce(
@@ -476,7 +496,7 @@ async function anthropicChat(
     if (polished) used = true;
     outputs.push(polished || part);
   }
-  return used ? outputs.join("") : null;
+  return used ? joinLlmChunks(outputs) : null;
 }
 
 async function anthropicChatOnce(

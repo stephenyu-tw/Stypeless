@@ -218,10 +218,31 @@ async function asrHealthy() {
   return false;
 }
 
+async function readLocalAsrHealth() {
+  try {
+    const response = await fetch("http://127.0.0.1:8178/health", { signal: AbortSignal.timeout(1200) });
+    const body = await response.json().catch(() => ({}));
+    return {
+      listening: response.status === 200 || response.status === 503,
+      ready: response.ok && body.ready !== false && body.modelWarm !== false,
+      status: String(body.status || ""),
+      body,
+    };
+  } catch {
+    return { listening: false, ready: false, status: "", body: {} };
+  }
+}
+
+function asrTerminalFailure(status) {
+  return status === "unavailable" || status === "failed";
+}
+
 async function waitForAsrReady(timeoutMs) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (await asrHealthy()) return true;
+    const health = await readLocalAsrHealth();
+    if (health.listening && asrTerminalFailure(health.status)) return false;
     await new Promise((resolve) => setTimeout(resolve, 150));
   }
   return false;
@@ -230,7 +251,11 @@ async function waitForAsrReady(timeoutMs) {
 async function ensureAsrDaemon() {
   if (await asrHealthy()) return { started: false };
   if (asrStartPromise) return asrStartPromise;
-  if (await asrDaemonListening()) {
+  const existing = await readLocalAsrHealth();
+  if (existing.listening) {
+    if (asrTerminalFailure(existing.status)) {
+      return { started: false, error: "local ASR model is not available" };
+    }
     const ready = await waitForAsrReady(15000);
     return ready ? { started: false } : { started: false, error: "local ASR daemon is still warming" };
   }
@@ -254,6 +279,11 @@ async function ensureAsrDaemon() {
       asrStartPromise = null;
     });
     if (await waitForAsrReady(15000)) return { started: true };
+    const after = await readLocalAsrHealth();
+    if (after.listening && after.status === "warming") {
+      asrStartPromise = null;
+      return { started: true, warming: true };
+    }
     if (asrChild) {
       try {
         asrChild.kill();
@@ -444,9 +474,12 @@ ipcMain.handle("commit-text", async (event, text) => {
   assertTrustedSender(event);
   const started = Date.now();
   const run = pasteQueue.then(async () => {
-    const generation = clipboardRestore.begin();
-    const previousText = clipboard.readText();
-    const previousHtml = clipboard.readHTML();
+    const { generation, snapshot } = clipboardRestore.begin(() => ({
+      text: clipboard.readText(),
+      html: clipboard.readHTML(),
+    }));
+    const previousText = snapshot?.text ?? "";
+    const previousHtml = snapshot?.html ?? "";
     const next = String(text ?? "");
     clipboard.writeText(next);
     const pasted = await pasteClipboard();

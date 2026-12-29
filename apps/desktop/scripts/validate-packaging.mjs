@@ -56,6 +56,9 @@ if (build.win?.icon !== "build/icon.ico") errors.push("win icon must be build/ic
 if (build.dmg?.artifactName !== "Stypeless-${version}-${arch}.${ext}") {
   errors.push("dmg artifactName must be Stypeless-${version}-${arch}.${ext}");
 }
+if (build.dmg?.sign !== true) {
+  errors.push("dmg.sign must be true so Developer ID builds sign the disk image before notarization");
+}
 
 for (const icon of ["build/icon.icns", "build/icon.ico", "build/icon.png"]) {
   if (!existsSync(resolve(root, icon))) errors.push(`missing app icon ${icon}`);

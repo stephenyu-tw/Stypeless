@@ -10,6 +10,7 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 - Desktop ASR falls back to local Qwen (`:8000`) and whisper.cpp (`:8178`), Finder-launched apps can find Homebrew binaries, and a missing model shows a setup hint instead of a bare “No transcript”.
 - Failed paste-back keeps the dictated text on the clipboard and asks macOS for Accessibility permission.
 - Release DMGs are notarized and stapled after they are built, and `APPLE_API_KEY` accepts either a `.p8` path or key contents.
+- Rapid double-paste restores the original clipboard, unavailable local ASR fails immediately, long LLM chunks stay within the token cap, and Settings includes a clickable local setup guide.
 
 ## [0.2.0] - 2026-12-28
 

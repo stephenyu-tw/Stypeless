@@ -87,7 +87,8 @@
     },
     "dmg": {
       "artifactName": "Stypeless-${version}-${arch}.${ext}",
-      "icon": "build/icon.icns"
+      "icon": "build/icon.icns",
+      "sign": true
     },
     "win": {
       "icon": "build/icon.ico",

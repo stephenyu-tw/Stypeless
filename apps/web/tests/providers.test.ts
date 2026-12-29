@@ -79,7 +79,7 @@ describe("local provider health and routing", () => {
         const body = JSON.parse(String(init?.body || "{}"));
         bodies.push(body);
         const content = body.messages?.[1]?.content || "";
-        if (content.startsWith("AAAA")) return new Response("no", { status: 500 });
+        if (bodies.length === 1) return new Response("no", { status: 500 });
         return new Response(JSON.stringify({ message: { content: `polished:${content.slice(0, 8)}` } }), { status: 200 });
       }
       throw new Error("offline");
@@ -122,5 +122,51 @@ describe("local provider health and routing", () => {
     expect(bodies.length).toBeGreaterThan(1);
     expect(bodies.every((body) => (body.max_tokens || 0) <= 4096)).toBe(true);
     expect(polished.provider).toBe("anthropic");
+  });
+
+  it("returns the full 10,800-character Chinese polish without truncating chunks", async () => {
+    const bodies: Array<{ messages?: Array<{ content?: string }> }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/chat")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        bodies.push(body);
+        return new Response(JSON.stringify({ message: { content: body.messages?.[1]?.content || "" } }), { status: 200 });
+      }
+      throw new Error("offline");
+    });
+    const text = "測".repeat(10800);
+    const polished = await routePolish(text, {
+      sourceLang: "zh-TW",
+      targetLang: "zh-TW",
+      glossaryHints: "",
+      localOnly: true,
+      mode: "local-free",
+    });
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.every((body) => (body.messages?.[1]?.content || "").length <= 2500)).toBe(true);
+    expect(polished.text.length).toBe(10800);
+    expect(polished.text).toBe(text);
+  });
+
+  it("does not glue English words when joining 12,000-character chunks", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/chat")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        return new Response(JSON.stringify({ message: { content: String(body.messages?.[1]?.content || "").trim() } }), { status: 200 });
+      }
+      throw new Error("offline");
+    });
+    const text = "bravo charlie ".repeat(800).slice(0, 12000);
+    const polished = await routePolish(text, {
+      sourceLang: "en",
+      targetLang: "en",
+      glossaryHints: "",
+      localOnly: true,
+      mode: "local-free",
+    });
+    expect(polished.text).not.toMatch(/bravocharlie|charliebravo/);
+    expect(polished.text).toContain("bravo charlie");
   });
 });

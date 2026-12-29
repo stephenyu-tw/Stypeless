@@ -1,6 +1,7 @@
 function createClipboardRestoreController() {
   let timer = null;
   let generation = 0;
+  let snapshot = null;
 
   function cancel() {
     if (timer) {
@@ -9,10 +10,13 @@ function createClipboardRestoreController() {
     }
   }
 
-  function begin() {
+  function begin(readSnapshot) {
+    if (!timer && typeof readSnapshot === "function") {
+      snapshot = readSnapshot();
+    }
     cancel();
     generation += 1;
-    return generation;
+    return { generation, snapshot };
   }
 
   function schedule(expectedGeneration, restore, delayMs = 700) {
@@ -24,7 +28,14 @@ function createClipboardRestoreController() {
     }, delayMs);
   }
 
-  return { begin, cancel, schedule, currentGeneration: () => generation };
+  return {
+    begin,
+    cancel,
+    schedule,
+    currentGeneration: () => generation,
+    currentSnapshot: () => snapshot,
+    hasPendingRestore: () => timer !== null,
+  };
 }
 
 module.exports = { createClipboardRestoreController };

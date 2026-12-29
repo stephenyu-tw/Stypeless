@@ -1,5 +1,12 @@
 const path = require("node:path");
-const { adHocSignApp, hasDeveloperIdSecrets, assertSigningSecretsConsistent } = require("./mac-sign");
+const {
+  adHocSignApp,
+  hasDeveloperIdSecrets,
+  assertSigningSecretsConsistent,
+  inspectSignature,
+  assertHealthySignature,
+  assertAdHocRuntimeSafe,
+} = require("./mac-sign");
 
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== "darwin") return;
@@ -15,6 +22,11 @@ exports.default = async function afterPack(context) {
     return;
   }
   const entitlements = path.join(__dirname, "..", "entitlements.mac.plist");
-  console.log(`afterPack: ad-hoc signing ${appPath} so Info.plist and sealed resources are bound`);
+  console.log(
+    `afterPack: ad-hoc signing ${appPath} without Hardened Runtime so Info.plist and sealed resources are bound`,
+  );
   adHocSignApp(appPath, entitlements);
+  const { details } = inspectSignature(appPath);
+  assertHealthySignature(details);
+  assertAdHocRuntimeSafe(details);
 };

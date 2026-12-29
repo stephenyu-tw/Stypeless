@@ -140,6 +140,8 @@ jobs:
           extra=()
           if [[ "${{ steps.signing.outputs.mode }}" == "developer-id" ]]; then
             extra+=(--config.forceCodeSigning=true)
+          else
+            extra+=(--config.mac.hardenedRuntime=false)
           fi
           npm run dist -w @stypeless/desktop -- ${{ matrix.dist_args }} --publish never "${extra[@]}"
       - name: Build Windows installers

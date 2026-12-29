@@ -5,6 +5,7 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 ## [Unreleased]
 
 ### Fixed
+- Ad-hoc macOS builds no longer enable Hardened Runtime, which made `Stypeless.app` abort at launch with a dyld Team ID mismatch against `Electron Framework.framework`.
 - Desktop HUD incremental transcription no longer drops audio captured during an in-flight request, repeats the previous partial, or inserts spaces between adjacent Chinese/Japanese segments.
 - Packaged desktop offline fallback now loads a self-contained `@stypeless/core` bundle that includes `opencc-js`.
 - Desktop ASR falls back to local Qwen (`:8000`) and whisper.cpp (`:8178`), Finder-launched apps can find Homebrew binaries, and a missing model shows a setup hint instead of a bare “No transcript”.

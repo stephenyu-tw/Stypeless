@@ -9,12 +9,12 @@
   "scripts": {
     "start": "electron .",
     "prepack": "npm run build --prefix ../../packages/core && node scripts/bundle-core.mjs",
-    "pack": "electron-builder --dir",
+    "pack": "node scripts/run-electron-builder.js --dir",
     "predist": "npm run build --prefix ../../packages/core && node scripts/bundle-core.mjs",
-    "dist": "electron-builder",
+    "dist": "node scripts/run-electron-builder.js",
     "validate": "node scripts/validate-packaging.mjs",
     "test": "node scripts/validate-packaging.mjs && node --test tests/*.test.js",
-    "lint": "node --check src/main.js && node --check src/preload.js && node --check src/hud-helpers.js && node --check src/clipboard-restore.js && node --check scripts/notarize.js && node --check scripts/after-pack.js && node --check scripts/after-all-artifact-build.js && node --check scripts/apple-api-key.js && node --check scripts/mac-sign.js && node --check scripts/bundle-core.mjs"
+    "lint": "node --check src/main.js && node --check src/preload.js && node --check src/hud-helpers.js && node --check src/clipboard-restore.js && node --check scripts/notarize.js && node --check scripts/after-pack.js && node --check scripts/after-all-artifact-build.js && node --check scripts/apple-api-key.js && node --check scripts/mac-sign.js && node --check scripts/run-electron-builder.js && node --check scripts/bundle-core.mjs"
   },
   "build": {
     "appId": "app.stypeless.desktop",

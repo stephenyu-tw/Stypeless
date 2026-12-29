@@ -1,4 +1,4 @@
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -57,6 +57,9 @@ function codesign(args) {
 }
 
 function adHocSignApp(appPath, entitlements) {
+  // Ad-hoc identities have no Team ID. Enabling the hardened codesign flag here
+  // turns on Library Validation, and dyld then refuses Electron Framework.framework
+  // because the mapped file and the process do not share a Team ID.
   const nested = walk(appPath)
     .filter((file) => isMachO(file))
     .sort((a, b) => b.split(path.sep).length - a.split(path.sep).length || b.length - a.length);
@@ -70,12 +73,12 @@ function adHocSignApp(appPath, entitlements) {
     for (const entry of fs.readdirSync(frameworks)) {
       const full = path.join(frameworks, entry);
       if (entry.endsWith(".app") || entry.endsWith(".framework")) {
-        codesign(["--force", "--sign", "-", "--timestamp=none", "--options", "runtime", "--identifier", "app.stypeless.desktop", full]);
+        codesign(["--force", "--sign", "-", "--timestamp=none", "--identifier", "app.stypeless.desktop", full]);
       }
     }
   }
 
-  const args = ["--force", "--sign", "-", "--timestamp=none", "--options", "runtime", "--identifier", "app.stypeless.desktop"];
+  const args = ["--force", "--sign", "-", "--timestamp=none", "--identifier", "app.stypeless.desktop"];
   if (entitlements && fs.existsSync(entitlements)) {
     args.push("--entitlements", entitlements);
   }
@@ -83,16 +86,21 @@ function adHocSignApp(appPath, entitlements) {
   codesign(args);
 }
 
+function codesignOutput(args) {
+  const result = spawnSync("codesign", args, { encoding: "utf8" });
+  const output = `${result.stdout || ""}${result.stderr || ""}`;
+  if (result.status !== 0) {
+    const error = new Error(output.trim() || `codesign ${args.join(" ")} failed`);
+    error.details = output;
+    throw error;
+  }
+  return output;
+}
+
 function inspectSignature(appPath) {
-  const verify = execFileSync("codesign", ["--verify", "--deep", "--strict", "--verbose=2", appPath], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const details = execFileSync("codesign", ["-dv", "--verbose=4", appPath], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  return { verify, details: `${details}` };
+  const verify = codesignOutput(["--verify", "--deep", "--strict", "--verbose=2", appPath]);
+  const details = codesignOutput(["-dv", "--verbose=4", appPath]);
+  return { verify, details };
 }
 
 function assertHealthySignature(details) {
@@ -109,10 +117,37 @@ function assertHealthySignature(details) {
   }
 }
 
+function isAdHocSignature(details) {
+  const text = String(details);
+  return /Signature=adhoc/.test(text) && /TeamIdentifier=not set/.test(text);
+}
+
+function hasHardenedRuntimeFlag(details) {
+  return /flags=.*\bruntime\b/.test(String(details));
+}
+
+function disablesLibraryValidation(entitlements) {
+  return String(entitlements || "").includes("com.apple.security.cs.disable-library-validation");
+}
+
+function assertAdHocRuntimeSafe(details, entitlements = "") {
+  if (!isAdHocSignature(details)) return;
+  if (hasHardenedRuntimeFlag(details) && !disablesLibraryValidation(entitlements)) {
+    const error = new Error(
+      "ad-hoc signature has Hardened Runtime without com.apple.security.cs.disable-library-validation; dyld will reject Electron Framework.framework because Team IDs do not match",
+    );
+    error.details = String(details);
+    throw error;
+  }
+}
+
 module.exports = {
   hasDeveloperIdSecrets,
   assertSigningSecretsConsistent,
   adHocSignApp,
   inspectSignature,
   assertHealthySignature,
+  isAdHocSignature,
+  hasHardenedRuntimeFlag,
+  assertAdHocRuntimeSafe,
 };

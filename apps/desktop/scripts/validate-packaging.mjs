@@ -17,6 +17,9 @@ if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(pkg.version)) {
 if (build.appId !== "app.stypeless.desktop") errors.push("appId must be app.stypeless.desktop");
 if (build.productName !== "Stypeless") errors.push("productName must be Stypeless");
 if (build.afterPack !== "scripts/after-pack.js") errors.push("afterPack must seal ad-hoc macOS signatures");
+if (!pkg.scripts?.pack?.includes("run-electron-builder") || !pkg.scripts?.dist?.includes("run-electron-builder")) {
+  errors.push("desktop pack/dist must run electron-builder through scripts/run-electron-builder.js");
+}
 if (!pkg.scripts?.prepack?.includes("packages/core") || !pkg.scripts?.predist?.includes("packages/core")) {
   errors.push("desktop pack/dist must build packages/core first");
 }
@@ -49,7 +52,7 @@ const macNames = macTargets.map((item) => (typeof item === "string" ? item : ite
 if (!macNames.includes("dmg") || !macNames.includes("zip")) errors.push("mac targets must include dmg and zip");
 const macArch = macTargets.flatMap((item) => (typeof item === "string" ? [] : item.arch ?? []));
 if (!macArch.includes("arm64") || !macArch.includes("x64")) errors.push("mac builds must include arm64 and x64");
-if (!build.mac?.hardenedRuntime) errors.push("mac hardenedRuntime must be enabled");
+if (!build.mac?.hardenedRuntime) errors.push("mac hardenedRuntime must be enabled for Developer ID builds");
 if (build.mac?.entitlements !== "entitlements.mac.plist") errors.push("mac entitlements plist is required");
 if (build.mac?.icon !== "build/icon.icns") errors.push("mac icon must be build/icon.icns");
 if (build.win?.icon !== "build/icon.ico") errors.push("win icon must be build/icon.ico");
@@ -79,6 +82,29 @@ if (!entitlements.includes("com.apple.security.device.audio-input")) {
 }
 if (entitlements.includes("com.apple.security.cs.disable-library-validation")) {
   errors.push("production entitlements must not disable library validation");
+}
+
+const macSign = readFileSync(resolve(root, "scripts/mac-sign.js"), "utf8");
+const adHocStart = macSign.indexOf("function adHocSignApp");
+const adHocEnd = macSign.indexOf("function inspectSignature");
+const adHocSource = adHocStart >= 0 && adHocEnd > adHocStart ? macSign.slice(adHocStart, adHocEnd) : "";
+if (!adHocSource) {
+  errors.push("mac-sign.js must define adHocSignApp");
+} else if (/"--options"/.test(adHocSource) || /"--runtime"/.test(adHocSource) || /'runtime'/.test(adHocSource)) {
+  errors.push("ad-hoc signing must not pass --options runtime; Hardened Runtime requires a Developer ID Team ID");
+}
+
+const builderWrapper = readFileSync(resolve(root, "scripts/run-electron-builder.js"), "utf8");
+if (!builderWrapper.includes("hardenedRuntime=false") || !builderWrapper.includes("hasDeveloperIdSecrets")) {
+  errors.push("run-electron-builder.js must disable Hardened Runtime when Developer ID secrets are absent");
+}
+
+const verifyMac = readFileSync(resolve(root, "scripts/verify-mac-signature.sh"), "utf8");
+if (!verifyMac.includes("disable-library-validation") || !verifyMac.includes("flags=.*runtime")) {
+  errors.push("verify-mac-signature.sh must fail ad-hoc Hardened Runtime without disable-library-validation");
+}
+if (!verifyMac.includes("ELECTRON_RUN_AS_NODE=1") || !verifyMac.includes("console.log('ok')")) {
+  errors.push("verify-mac-signature.sh must smoke-launch the packaged binary under ELECTRON_RUN_AS_NODE");
 }
 if (!entitlements.includes("com.apple.security.automation.apple-events")) {
   errors.push("entitlements must allow Apple Events for paste-back");

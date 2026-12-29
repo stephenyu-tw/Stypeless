@@ -1,5 +1,5 @@
 const path = require("node:path");
-const { inspectSignature, assertHealthySignature, hasDeveloperIdSecrets } = require("./mac-sign");
+const { inspectSignature, assertHealthySignature, assertAdHocRuntimeSafe, hasDeveloperIdSecrets } = require("./mac-sign");
 const { resolveAppleApiKeyPath } = require("./apple-api-key");
 
 function appleApiKeyReady() {
@@ -69,6 +69,7 @@ async function notarizeMaybe(context) {
     try {
       const { details } = inspectSignature(appPath);
       assertHealthySignature(details);
+      assertAdHocRuntimeSafe(details);
       console.log("notarize: codesign --verify prerequisites look healthy");
     } catch (error) {
       if (!hasDeveloperIdSecrets()) {

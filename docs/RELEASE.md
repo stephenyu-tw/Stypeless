@@ -67,6 +67,8 @@ git push origin vX.Y.Z
 
 Tagged public releases (`vX.Y.Z`) **fail** unless Developer ID and notarization secrets are present. `workflow_dispatch` and local builds without those secrets still produce a **fully ad-hoc sealed** `.app` (`codesign --sign -` after pack) so `codesign --verify --deep --strict` succeeds. Ad-hoc builds are for internal testing only; Gatekeeper on a clean Mac still requires Developer ID + notarization for a normal double-click install.
 
+Hardened Runtime (`--options runtime`) is enabled only for Developer ID signatures, which carry a Team ID. Ad-hoc signatures have `TeamIdentifier=not set`. If Hardened Runtime is applied anyway, macOS Library Validation rejects `Electron Framework.framework` at launch (`mapping process and mapped file (non-platform) have different Team IDs`). Ad-hoc sealing therefore omits `--options runtime` while still writing `Contents/_CodeSignature/CodeResources`, binding `Info.plist`, and setting `Identifier=app.stypeless.desktop`.
+
 Notarization uses `@electron/notarize` / `notarytool`. electron-builder's built-in `mac.notarize` is disabled to avoid a duplicate submission. `afterSign` notarizes and staples the `.app`. After the DMG is created, `afterAllArtifactBuild` notarizes and staples the `.dmg` as well so Gatekeeper and `stapler validate` succeed on the downloaded disk image.
 
 Configure these GitHub Actions secrets for a notarized release:
@@ -100,7 +102,7 @@ base64 -i DeveloperIDApplication.p12 | pbcopy
 | `APPLE_API_KEY_ID` | Key ID |
 | `APPLE_API_ISSUER` | Issuer UUID |
 
-When `CSC_LINK` is present, electron-builder signs the app and nested helpers/frameworks with Hardened Runtime and `entitlements.mac.plist` (microphone / audio-input, Apple Events, JIT). `afterSign` then submits the `.app` with `notarytool` via `@electron/notarize` and staples the ticket. `afterAllArtifactBuild` repeats that submission for each `.dmg`.
+When `CSC_LINK` is present, electron-builder signs the app and nested helpers/frameworks with Hardened Runtime (`hardenedRuntime: true`, `--options runtime`) and `entitlements.mac.plist` (microphone / audio-input, Apple Events, JIT). `dmg.sign` stays enabled, `afterSign` submits the `.app` with `notarytool` via `@electron/notarize` and staples the ticket, and `afterAllArtifactBuild` repeats that submission for each `.dmg`.
 
 Release jobs verify:
 
@@ -115,9 +117,10 @@ spctl --assess --type execute -vv Stypeless.app   # Developer ID builds
 ```bash
 CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist -w @stypeless/desktop -- --mac dmg --arm64 --publish never
 codesign --verify --deep --strict --verbose=2 apps/desktop/release/mac-arm64/Stypeless.app
+bash apps/desktop/scripts/verify-mac-signature.sh apps/desktop/release/mac-arm64/Stypeless.app
 ```
 
-The `afterPack` hook re-signs the finished bundle so the signature is no longer the stock Electron linker signature.
+The `afterPack` hook re-signs the finished bundle so the signature is no longer the stock Electron linker signature. Without `CSC_LINK` / `CSC_NAME`, `scripts/run-electron-builder.js` also sets `mac.hardenedRuntime=false` so electron-builder cannot re-apply Hardened Runtime on an ad-hoc identity. `verify-mac-signature.sh` fails if an ad-hoc bundle still has `flags=runtime` without `com.apple.security.cs.disable-library-validation`, and on macOS it launches `ELECTRON_RUN_AS_NODE=1 …/Stypeless -e "console.log('ok')"` to catch dyld Team ID mismatches.
 
 ## Checksums
 

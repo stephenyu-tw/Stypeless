@@ -77,6 +77,18 @@ if ! grep -q "Identifier=app.stypeless.desktop" <<<"$DETAILS"; then
   exit 1
 fi
 
+if grep -q "Signature=adhoc" <<<"$DETAILS" && grep -q "TeamIdentifier=not set" <<<"$DETAILS"; then
+  echo "== ad-hoc Hardened Runtime / Library Validation =="
+  if grep -Eq 'flags=.*runtime' <<<"$DETAILS"; then
+    ENTITLEMENTS="$(codesign -d --entitlements :- "$APP_PATH" 2>/dev/null || true)"
+    if ! grep -q "com.apple.security.cs.disable-library-validation" <<<"$ENTITLEMENTS"; then
+      echo "ad-hoc signature has flags=runtime without com.apple.security.cs.disable-library-validation" >&2
+      echo "macOS Library Validation will reject Electron Framework.framework because Team IDs do not match" >&2
+      exit 1
+    fi
+  fi
+fi
+
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")"
 if [[ "$BUNDLE_ID" != "app.stypeless.desktop" ]]; then
   echo "CFBundleIdentifier is $BUNDLE_ID" >&2
@@ -89,6 +101,26 @@ while IFS= read -r -d '' macho; do
     codesign --verify --strict "$macho"
   fi
 done < <(find "$APP_PATH/Contents" -type f -print0)
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  echo "== ELECTRON_RUN_AS_NODE dyld smoke =="
+  APP_BIN="$APP_PATH/Contents/MacOS/Stypeless"
+  if [[ ! -x "$APP_BIN" ]]; then
+    echo "missing executable $APP_BIN" >&2
+    exit 1
+  fi
+  if ! SMOKE_OUT="$(ELECTRON_RUN_AS_NODE=1 "$APP_BIN" -e "console.log('ok')" 2>&1)"; then
+    echo "$SMOKE_OUT" >&2
+    echo "dynamic linker smoke check failed; Electron Framework.framework did not load" >&2
+    exit 1
+  fi
+  if ! grep -q "ok" <<<"$SMOKE_OUT"; then
+    echo "$SMOKE_OUT" >&2
+    echo "dynamic linker smoke check did not print ok" >&2
+    exit 1
+  fi
+  echo "$SMOKE_OUT"
+fi
 
 if [[ "${REQUIRE_GATEKEEPER:-}" == "1" ]]; then
   echo "== spctl --assess --type execute =="

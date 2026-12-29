@@ -138,12 +138,17 @@ export function Studio() {
     partialRef.current = "";
     asrMsRef.current = 0;
 
+    await ctx.resume();
     await ctx.audioWorklet.addModule("/pcm-worklet.js");
     const worklet = new AudioWorkletNode(ctx, "pcm-capture");
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
     worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
       pcmRef.current.push(new Float32Array(event.data));
     };
     source.connect(worklet);
+    worklet.connect(silent);
+    silent.connect(ctx.destination);
     workletRef.current = worklet;
 
     const transcribePcm = async () => {

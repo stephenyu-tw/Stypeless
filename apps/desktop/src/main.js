@@ -175,12 +175,16 @@ async function probe(url) {
 }
 
 async function asrHealthy() {
-  const health = await probe("http://127.0.0.1:8178/health");
-  if (health.ok) return true;
+  try {
+    const response = await fetch("http://127.0.0.1:8178/health", { signal: AbortSignal.timeout(1200) });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok && body.ready !== false && body.modelWarm !== false) return true;
+  } catch {
+    // fall through to other local backends
+  }
   const models = await probe("http://127.0.0.1:8000/v1/models");
   if (models.ok) return true;
-  const whisper = await probe("http://127.0.0.1:8178/");
-  return whisper.ok;
+  return false;
 }
 
 async function ensureAsrDaemon() {
@@ -188,9 +192,12 @@ async function ensureAsrDaemon() {
   if (asrStartPromise) return asrStartPromise;
   asrStartPromise = (async () => {
     const script = asrScriptPath();
-    if (!script) return { started: false, error: "local ASR script missing" };
+    if (!script) {
+      asrStartPromise = null;
+      return { started: false, error: "local ASR script missing" };
+    }
     asrChild = spawn(process.execPath, [script], {
-      env: { ...process.env, STYLELESS_ASR_PORT: "8178" },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", STYLELESS_ASR_PORT: "8178" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     asrChild.on("exit", () => {
@@ -202,6 +209,7 @@ async function ensureAsrDaemon() {
       if (await asrHealthy()) return { started: true };
       await new Promise((resolve) => setTimeout(resolve, 150));
     }
+    asrStartPromise = null;
     return { started: false, error: "local ASR daemon did not become ready" };
   })();
   return asrStartPromise;
@@ -387,11 +395,12 @@ ipcMain.handle("commit-text", async (event, text) => {
     const next = String(text ?? "");
     clipboard.writeText(next);
     const pasted = await pasteClipboard();
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    if (clipboard.readText() === next) {
-      if (previousHtml) clipboard.write({ text: previousText, html: previousHtml });
-      else clipboard.writeText(previousText);
-    }
+    setTimeout(() => {
+      if (clipboard.readText() === next) {
+        if (previousHtml) clipboard.write({ text: previousText, html: previousHtml });
+        else clipboard.writeText(previousText);
+      }
+    }, 700);
     return { ...pasted, pasteMs: Date.now() - started };
   });
   pasteQueue = run.catch(() => undefined);
@@ -452,7 +461,12 @@ ipcMain.handle("warmup-models", (event) => {
 ipcMain.handle("transcribe-audio", async (event, payload) => {
   assertTrustedSender(event);
   await ensureAsrDaemon();
-  const bytes = Buffer.from(payload?.buffer || []);
+  const rawBuffer = payload?.buffer;
+  const bytes = Buffer.isBuffer(rawBuffer)
+    ? rawBuffer
+    : rawBuffer instanceof Uint8Array
+      ? Buffer.from(rawBuffer)
+      : Buffer.from(rawBuffer || []);
   const form = new FormData();
   const mimeType = payload?.mimeType || "audio/wav";
   form.set("file", new Blob([bytes], { type: mimeType }), payload?.filename || "speech.wav");

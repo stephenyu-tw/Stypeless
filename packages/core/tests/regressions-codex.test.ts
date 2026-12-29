@@ -73,4 +73,37 @@ describe("performance guards", () => {
     runPipeline(blob.slice(0, 20000), { sourceLang: "zh-TW", profile: "slack" });
     expect(Date.now() - started).toBeLessThan(400);
   });
+
+  it("finishes 20k-character adversarial correction and PII inputs in under 50ms", () => {
+    const dots = ".".repeat(20000);
+    const dotted = "a.".repeat(10000);
+    const started = Date.now();
+    runPipeline(dots, { sourceLang: "en", profile: "slack" });
+    findPii(dotted);
+    expect(Date.now() - started).toBeLessThan(50);
+  });
+});
+
+describe("pre-merge text edge cases", () => {
+  it("does not translate English when targetLang is zh-TW and translate is false", () => {
+    const result = runPipeline("Ship the dashboard on Thursday", {
+      sourceLang: "en",
+      targetLang: "zh-TW",
+      translate: false,
+      profile: "slack",
+    });
+    expect(result.polished.toLowerCase()).toContain("thursday");
+    expect(result.stages.some((stage) => stage.id === "translate")).toBe(false);
+  });
+
+  it("keeps Vietnamese version numbers and brand casing", () => {
+    expect(runPipeline("phiên bản 3.14.2", { sourceLang: "vi", profile: "slack" }).polished).toContain("3.14.2");
+    expect(runPipeline("iPhone is ready", { sourceLang: "en", profile: "slack" }).polished).toContain("iPhone");
+  });
+
+  it("does not treat a literal §§0§§ token as a protected placeholder", () => {
+    const result = runPipeline("keep §§0§§ and https://example.com/a?x=1.5", { sourceLang: "en", profile: "slack" });
+    expect(result.polished).toContain("§§0§§");
+    expect(result.polished).toContain("https://example.com/a?x=1.5");
+  });
 });

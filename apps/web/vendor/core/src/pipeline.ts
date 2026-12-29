@@ -40,11 +40,15 @@ function tidy(text: string, lang: Lang): string {
   }
   if (lang === "en") {
     next = next.replace(/\s{2,}/g, " ").trim();
-    if (next) next = next[0].toUpperCase() + next.slice(1);
+    if (next && !(/[a-z]/.test(next[0] ?? "") && /[A-Z]/.test(next[1] ?? ""))) {
+      next = next[0].toUpperCase() + next.slice(1);
+    }
   }
   if (lang === "vi") {
     next = next.normalize("NFC").replace(/\s{2,}/g, " ").trim();
-    if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
+    if (next && !(/[a-z]/.test(next[0] ?? "") && /[A-Z]/.test(next[1] ?? ""))) {
+      next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
+    }
   }
   return next;
 }
@@ -137,7 +141,7 @@ export function runPipeline(rawInput: string, options: PipelineOptions = {}): Pi
 
   text = runStage("tidy", "Cleanup", text, () => tidy(text, detectedLang));
 
-  if (options.translate || (options.targetLang && targetLang !== detectedLang)) {
+  if (options.translate && targetLang !== detectedLang) {
     text = runStage("translate", "Cross-language translation", text, () => {
       const result = translateText(text, detectedLang, targetLang);
       changes.push(...result.changes);

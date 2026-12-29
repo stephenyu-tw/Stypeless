@@ -13,6 +13,7 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 - `v0.1.2` release publishing hit a 15-minute upload timeout and a `macos-15` runner queue stall.
 - Over-eager filler, correction, list, keigo, and zh-TW rules that corrupted everyday sentences in all four languages.
 - Desktop HUD `file://` pages now dictate through Electron IPC, with an in-process core fallback when the Next studio is offline.
+- Pre-merge blockers: Electron ASR daemon now runs with `ELECTRON_RUN_AS_NODE`, stub transcripts require `STYPELESS_TEST_STUB=1`, whisper-server stays warm, AudioWorklet capture is connected, and packaged apps include `resources/core`.
 
 ### Added
 - Full Developer ID signing, Hardened Runtime entitlements, `notarytool` notarization, and stapling when Apple secrets are configured.

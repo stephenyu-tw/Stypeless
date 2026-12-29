@@ -1,12 +1,32 @@
 import type { PiiMatch, TextChange } from "./types";
 
-const EMAIL = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const EMAIL = /\b[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,255}\.[A-Z]{2,24}\b/gi;
 const PHONE = /\+?\d[\d\s-]{7,16}\d/g;
 const TW_MOBILE = /\b09\d{2}[\s-]?\d{3}[\s-]?\d{3}\b/g;
 const CARD = /\b\d(?:[ -]?\d){12,18}\b/g;
 const API_KEY =
   /\b(?:sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,})\b/g;
 const TW_ID = /\b[A-Z][12]\d{8}\b/g;
+
+function findEmailsLinear(text: string): PiiMatch[] {
+  const matches: PiiMatch[] = [];
+  let from = 0;
+  while (from < text.length) {
+    const at = text.indexOf("@", from);
+    if (at < 0) break;
+    let start = at - 1;
+    while (start >= 0 && /[A-Z0-9._%+-]/i.test(text[start] ?? "")) start -= 1;
+    start += 1;
+    let end = at + 1;
+    while (end < text.length && /[A-Z0-9.-]/i.test(text[end] ?? "")) end += 1;
+    const value = text.slice(start, end);
+    if (start < at && value.includes(".") && /@[A-Z0-9.-]+\.[A-Z]{2,24}$/i.test(value)) {
+      matches.push({ kind: "email", value, start, end, masked: mask("email", value) });
+    }
+    from = at + 1;
+  }
+  return matches;
+}
 
 const TW_ID_MAP: Record<string, number> = {
   A: 10, B: 11, C: 12, D: 13, E: 14, F: 15, G: 16, H: 17, I: 34, J: 18,
@@ -73,7 +93,7 @@ function collect(text: string, regex: RegExp, kind: PiiMatch["kind"], accept?: (
 
 export function findPii(text: string): PiiMatch[] {
   const found = [
-    ...collect(text, EMAIL, "email"),
+    ...findEmailsLinear(text),
     ...collect(text, API_KEY, "api_key"),
     ...collect(text, TW_ID, "tw_national_id", isValidTaiwanId),
     ...collect(text, CARD, "credit_card", luhnValid),

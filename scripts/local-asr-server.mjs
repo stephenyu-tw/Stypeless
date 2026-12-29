@@ -1,24 +1,25 @@
 #!/usr/bin/env node
 /**
- * Persistent local ASR daemon.
+ * Persistent local ASR supervisor.
  *
- * Loads a Whisper / whisper.cpp backend once at startup and keeps it warm.
- * When no native model is installed, a deterministic stub backend stays warm
- * so CI, unit tests, and the latency harness can still exercise the lifecycle.
+ * Keeps a real whisper-server / OpenAI-compatible backend warm in memory.
+ * Stub transcripts are available only when STYPELESS_TEST_STUB=1.
  */
 import { createServer } from "node:http";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { silentWav } from "./lib/silent-wav.mjs";
 
 const PORT = Number(process.env.STYLELESS_ASR_PORT || process.env.PORT || 8178);
 const HOST = process.env.STYLELESS_ASR_HOST || "127.0.0.1";
-const STUB = process.env.STYLELESS_ASR_STUB === "1" || process.env.STYLELESS_ASR_STUB === "true";
+const TEST_STUB = process.env.STYPELESS_TEST_STUB === "1" || process.env.STYPELESS_TEST_STUB === "true";
+const WHISPER_SERVER_PORT = Number(process.env.WHISPER_SERVER_PORT || PORT + 1);
 
 const state = {
   status: "starting",
+  ready: false,
   modelWarm: false,
   backend: "none",
   model: process.env.STYLELESS_ASR_MODEL || "whisper-large-v3-turbo",
@@ -26,7 +27,10 @@ const state = {
   lastError: null,
   requests: 0,
   warmRequests: 0,
+  stub: TEST_STUB,
 };
+
+let whisperChild = null;
 
 function which(bin) {
   const result = spawnSync(process.platform === "win32" ? "where" : "which", [bin], { encoding: "utf8" });
@@ -34,45 +38,113 @@ function which(bin) {
 }
 
 function detectBackend() {
-  if (STUB) return { backend: "stub", model: "stypeless-stub-asr" };
-  const whisperCli = process.env.WHISPER_CPP_BIN || which("whisper-cli") || which("whisper-cpp") || which("main");
+  if (TEST_STUB) return { backend: "stub", model: "stypeless-test-stub" };
+  const whisperServer = process.env.WHISPER_SERVER_BIN || which("whisper-server");
   const whisperModel = process.env.WHISPER_CPP_MODEL || "";
-  if (whisperCli && whisperModel && existsSync(whisperModel)) {
-    return { backend: "whisper.cpp", bin: whisperCli, model: whisperModel };
+  if (whisperServer && whisperModel && existsSync(whisperModel)) {
+    return { backend: "whisper-server", bin: whisperServer, model: whisperModel };
   }
-  const faster = which("faster-whisper") || which("whisper");
-  if (faster) return { backend: "openai-whisper", bin: faster, model: state.model };
-  return { backend: "stub", model: "stypeless-stub-asr" };
+  const qwen = process.env.LOCAL_QWEN_ASR_URL || "";
+  if (qwen) return { backend: "openai-compat", url: qwen, model: process.env.LOCAL_QWEN_ASR_MODEL || "Qwen3-ASR-1.7B" };
+  return { backend: "unavailable", model: "" };
 }
 
 const detected = detectBackend();
 state.backend = detected.backend;
-state.model = detected.model;
-
-async function loadModel() {
-  const started = Date.now();
-  state.status = "warming";
-  if (detected.backend === "stub") {
-    await new Promise((resolve) => setTimeout(resolve, Number(process.env.STYLELESS_ASR_STUB_LOAD_MS || 15)));
-  } else if (detected.backend === "whisper.cpp") {
-    const probe = spawnSync(detected.bin, ["-m", detected.model, "-f", writeTempWav(), "-nt"], {
-      encoding: "utf8",
-      timeout: 120000,
-    });
-    if (probe.status !== 0) {
-      state.lastError = probe.stderr || probe.stdout || "whisper.cpp warmup failed";
-    }
-  }
-  state.loadMs = Date.now() - started;
-  state.modelWarm = true;
-  state.status = "warm";
-}
+state.model = detected.model || state.model;
 
 function writeTempWav() {
   const dir = mkdtempSync(join(tmpdir(), "stypeless-asr-"));
   const file = join(dir, "warmup.wav");
-  writeFileSync(file, silentWav());
+  writeFileSync(file, silentWav({ durationMs: 400 }));
   return file;
+}
+
+async function waitForHttp(url, timeoutMs = 20000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(500) });
+      if (response.ok || response.status === 404) return true;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  return false;
+}
+
+async function startWhisperServer() {
+  whisperChild = spawn(
+    detected.bin,
+    ["-m", detected.model, "--port", String(WHISPER_SERVER_PORT), "--host", "127.0.0.1"],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  whisperChild.on("exit", (code) => {
+    state.ready = false;
+    state.modelWarm = false;
+    state.status = "failed";
+    state.lastError = `whisper-server exited with code ${code}`;
+    whisperChild = null;
+  });
+  const ready = await waitForHttp(`http://127.0.0.1:${WHISPER_SERVER_PORT}/`);
+  if (!ready) {
+    state.lastError = "whisper-server did not become ready";
+    return false;
+  }
+  return true;
+}
+
+async function warmupInference() {
+  const wav = silentWav({ durationMs: 400 });
+  const result = await transcribe({ language: "en" }, { filename: "warmup.wav", bytes: wav });
+  return result;
+}
+
+async function loadModel() {
+  const started = Date.now();
+  state.status = "warming";
+  state.ready = false;
+  state.modelWarm = false;
+
+  if (detected.backend === "unavailable") {
+    state.status = "unavailable";
+    state.lastError = "No local ASR backend is configured. Set WHISPER_CPP_MODEL and install whisper-server, or start Qwen3-ASR.";
+    state.loadMs = Date.now() - started;
+    return;
+  }
+
+  if (detected.backend === "stub") {
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.STYLELESS_ASR_STUB_LOAD_MS || 15)));
+  } else if (detected.backend === "whisper-server") {
+    const startedServer = await startWhisperServer();
+    if (!startedServer) {
+      state.status = "failed";
+      state.loadMs = Date.now() - started;
+      return;
+    }
+  } else if (detected.backend === "openai-compat") {
+    const origin = new URL(detected.url).origin;
+    const ready = (await waitForHttp(`${origin}/health`, 3000)) || (await waitForHttp(`${origin}/v1/models`, 3000));
+    if (!ready) {
+      state.status = "failed";
+      state.lastError = `OpenAI-compatible ASR at ${detected.url} is not reachable`;
+      state.loadMs = Date.now() - started;
+      return;
+    }
+  }
+
+  state.ready = true;
+  try {
+    await warmupInference();
+    state.modelWarm = true;
+    state.status = "warm";
+  } catch (error) {
+    state.ready = false;
+    state.modelWarm = false;
+    state.status = "failed";
+    state.lastError = error instanceof Error ? error.message : "warmup inference failed";
+  }
+  state.loadMs = Date.now() - started;
 }
 
 function parseMultipart(buffer, contentType) {
@@ -104,7 +176,6 @@ function parseMultipart(buffer, contentType) {
 function stubTranscript(fields, file) {
   const language = fields.language || "auto";
   if (!file || file.bytes.length < 64) return "";
-  if (file.bytes.length < 400) return "";
   const samples = {
     zh: "本機模型已預熱完成",
     "zh-TW": "本機模型已預熱完成",
@@ -116,33 +187,43 @@ function stubTranscript(fields, file) {
   return samples[language] || samples.auto;
 }
 
+async function forwardInference(endpoint, fields, file) {
+  const form = new FormData();
+  form.set("file", new Blob([file.bytes], { type: "audio/wav" }), file.filename || "speech.wav");
+  form.set("language", fields.language || "auto");
+  form.set("response_format", "json");
+  form.set("temperature", "0");
+  const response = await fetch(endpoint, { method: "POST", body: form, signal: AbortSignal.timeout(60000) });
+  if (!response.ok) {
+    const error = new Error(`ASR backend returned ${response.status}`);
+    error.status = response.status;
+    throw error;
+  }
+  const data = await response.json().catch(() => ({}));
+  return typeof data.text === "string" ? data.text : "";
+}
+
 async function transcribe(fields, file) {
   const started = Date.now();
   state.requests += 1;
   if (state.modelWarm) state.warmRequests += 1;
-  if (!state.modelWarm) await loadModel();
+  if (!state.ready) {
+    const error = new Error(state.lastError || "local ASR model is not ready");
+    error.status = 503;
+    throw error;
+  }
 
   let text = "";
-  if (detected.backend === "whisper.cpp" && file) {
-    const dir = mkdtempSync(join(tmpdir(), "stypeless-asr-"));
-    const input = join(dir, file.filename || "speech.wav");
-    writeFileSync(input, file.bytes);
-    const result = spawnSync(detected.bin, ["-m", detected.model, "-f", input, "-nt", "-l", fields.language || "auto"], {
-      encoding: "utf8",
-      timeout: 120000,
-    });
-    text = (result.stdout || "").trim();
-  } else if (detected.backend === "openai-whisper" && file) {
-    const dir = mkdtempSync(join(tmpdir(), "stypeless-asr-"));
-    const input = join(dir, file.filename || "speech.wav");
-    writeFileSync(input, file.bytes);
-    const result = spawnSync(detected.bin, [input, "--model", "turbo", "--language", fields.language || "en"], {
-      encoding: "utf8",
-      timeout: 180000,
-    });
-    text = (result.stdout || "").trim();
-  } else {
+  if (detected.backend === "stub") {
     text = stubTranscript(fields, file);
+  } else if (detected.backend === "whisper-server" && file) {
+    text = await forwardInference(`http://127.0.0.1:${WHISPER_SERVER_PORT}/inference`, fields, file);
+  } else if (detected.backend === "openai-compat" && file) {
+    text = await forwardInference(detected.url, fields, file);
+  } else {
+    const error = new Error("local ASR backend is unavailable");
+    error.status = 503;
+    throw error;
   }
 
   return {
@@ -150,6 +231,7 @@ async function transcribe(fields, file) {
     language: fields.language || "auto",
     backend: state.backend,
     modelWarm: state.modelWarm,
+    stub: TEST_STUB,
     latencyMs: Date.now() - started,
   };
 }
@@ -183,10 +265,14 @@ const server = createServer(async (req, res) => {
     }
     const url = new URL(req.url || "/", `http://${HOST}:${PORT}`);
     if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/v1/health")) {
-      json(res, 200, { ok: state.modelWarm, ...state });
+      json(res, state.ready ? 200 : 503, { ok: state.ready, ready: state.ready, ...state });
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/models") {
+      if (!state.ready) {
+        json(res, 503, { error: "model_not_ready", ready: false });
+        return;
+      }
       json(res, 200, {
         object: "list",
         data: [{ id: state.model, object: "model", owned_by: "stypeless", warm: state.modelWarm }],
@@ -194,12 +280,20 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (req.method === "POST" && url.pathname === "/warmup") {
-      if (!state.modelWarm) await loadModel();
+      if (!state.ready) await loadModel();
+      if (!state.ready) {
+        json(res, 503, { ok: false, ready: false, error: state.lastError, ...state });
+        return;
+      }
       const warm = await transcribe({ language: "en" }, { filename: "warmup.wav", bytes: silentWav({ durationMs: 400 }) });
-      json(res, 200, { ok: true, ...state, warmup: warm });
+      json(res, 200, { ok: true, ready: true, ...state, warmup: warm });
       return;
     }
     if (req.method === "POST" && (url.pathname === "/v1/audio/transcriptions" || url.pathname === "/inference")) {
+      if (!state.ready) {
+        json(res, 503, { error: "model_not_ready", ready: false, detail: state.lastError });
+        return;
+      }
       const body = await readBody(req);
       const parsed = parseMultipart(body, req.headers["content-type"]);
       const result = await transcribe(parsed.fields, parsed.file);
@@ -208,16 +302,19 @@ const server = createServer(async (req, res) => {
     }
     json(res, 404, { error: "not_found" });
   } catch (error) {
-    json(res, 500, { error: error instanceof Error ? error.message : "asr_failed" });
+    json(res, error.status || 500, { error: error instanceof Error ? error.message : "asr_failed" });
   }
 });
 
 await loadModel();
 server.listen(PORT, HOST, () => {
-  console.log(`stypeless-asr listening on http://${HOST}:${PORT} backend=${state.backend} warm=${state.modelWarm} loadMs=${state.loadMs}`);
+  console.log(
+    `stypeless-asr listening on http://${HOST}:${PORT} backend=${state.backend} ready=${state.ready} stub=${TEST_STUB} loadMs=${state.loadMs}`,
+  );
 });
 
 function shutdown() {
+  if (whisperChild) whisperChild.kill();
   server.close(() => process.exit(0));
 }
 process.on("SIGINT", shutdown);

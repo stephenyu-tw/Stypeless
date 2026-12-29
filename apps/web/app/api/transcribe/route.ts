@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   const language = (String(form?.get("language") ?? "auto") as SourceLang) || "auto";
   const mode = (String(form?.get("mode") ?? "auto") as InferenceMode | "auto") || "auto";
   const result = await transcribeAudio(file, language, mode);
-  if (!result.text) return json({ error: "asr_unavailable", ...result }, 503);
+  if (result.provider === "none") return json({ error: "asr_unavailable", ...result }, 503);
   return json({
     ...result,
     telemetry: {

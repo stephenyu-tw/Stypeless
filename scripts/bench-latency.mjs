@@ -37,7 +37,9 @@ const SAMPLES = {
 async function probe(url) {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(800) });
-    return response.ok || response.status === 404 || response.status === 405;
+    if (!response.ok) return false;
+    const body = await response.json().catch(() => ({}));
+    return body.ready !== false;
   } catch {
     return false;
   }
@@ -48,7 +50,7 @@ async function ensureAsr() {
     return { started: false, child: null };
   }
   const child = spawn(process.execPath, [resolve(root, "scripts/local-asr-server.mjs")], {
-    env: { ...process.env, STYLELESS_ASR_STUB: process.env.STYLELESS_ASR_STUB || "1", STYLELESS_ASR_PORT: String(new URL(asrUrl).port || 8178) },
+    env: { ...process.env, STYPELESS_TEST_STUB: process.env.STYPELESS_TEST_STUB || "1", STYLELESS_ASR_PORT: String(new URL(asrUrl).port || 8178) },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const started = Date.now();
@@ -102,6 +104,8 @@ const report = {
   generatedAt: new Date().toISOString(),
   asrUrl,
   startedDaemon: asr.started,
+  stub: process.env.STYPELESS_TEST_STUB === "1" || asr.started,
+  note: process.env.STYPELESS_TEST_STUB === "1" || asr.started ? "STUB MODE: transcripts are synthetic and not a real ASR measurement." : undefined,
   langs: {},
 };
 

@@ -8,7 +8,9 @@
   "author": "Stypeless contributors",
   "scripts": {
     "start": "electron .",
+    "prepack": "npm run build --prefix ../../packages/core",
     "pack": "electron-builder --dir",
+    "predist": "npm run build --prefix ../../packages/core",
     "dist": "electron-builder",
     "validate": "node scripts/validate-packaging.mjs",
     "test": "node scripts/validate-packaging.mjs && node --test tests/*.test.js",

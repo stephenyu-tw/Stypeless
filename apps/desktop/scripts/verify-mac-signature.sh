@@ -52,8 +52,8 @@ echo "== codesign -dv --verbose=4 =="
 DETAILS="$(codesign -dv --verbose=4 "$APP_PATH" 2>&1 || true)"
 echo "$DETAILS"
 
-if [[ ! -f "$APP_PATH/Contents/_CodeResources" && ! -f "$APP_PATH/Contents/CodeResources" ]]; then
-  echo "Contents/_CodeResources is missing" >&2
+if [[ ! -f "$APP_PATH/Contents/_CodeSignature/CodeResources" ]]; then
+  echo "Contents/_CodeSignature/CodeResources is missing" >&2
   exit 1
 fi
 if grep -q "Sealed Resources=none" <<<"$DETAILS"; then
@@ -97,7 +97,7 @@ if [[ "${REQUIRE_GATEKEEPER:-}" == "1" ]]; then
   xcrun stapler validate "$APP_PATH"
   if [[ "$TARGET" == *.dmg ]]; then
     spctl --assess --type open --context context:primary-signature -vv "$TARGET"
-    xcrun stapler validate "$TARGET" || true
+    xcrun stapler validate "$TARGET"
   fi
 fi
 

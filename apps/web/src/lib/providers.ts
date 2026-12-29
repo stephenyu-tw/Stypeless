@@ -218,10 +218,10 @@ export async function transcribeAudio(
     }
     localTargets.push(qwenAsrUrl(), localAsrUrl());
     for (const endpoint of localTargets) {
-      const text = await transcribeLocal(endpoint, audio, lang);
-      if (text) {
+      const local = await transcribeLocal(endpoint, audio, lang);
+      if (local.ok) {
         return {
-          text,
+          text: local.text,
           provider: endpoint.includes("8178") ? "whisper.cpp" : "local-asr",
           mode: "local-free",
           latencyMs: Date.now() - started,
@@ -233,13 +233,13 @@ export async function transcribeAudio(
 
   const groq = process.env.GROQ_API_KEY?.trim();
   if (groq && mode !== "local-free") {
-    const text = await postTranscription("https://api.groq.com/openai/v1/audio/transcriptions", audio, lang === "auto" ? undefined : lang, groq, "whisper-large-v3-turbo");
-    if (text) return { text, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started, modelWarm: true };
+    const groqResult = await postTranscription("https://api.groq.com/openai/v1/audio/transcriptions", audio, lang === "auto" ? undefined : lang, groq, "whisper-large-v3-turbo");
+    if (groqResult.ok) return { text: groqResult.text, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started, modelWarm: true };
   }
   const openai = process.env.OPENAI_API_KEY?.trim();
   if (openai && mode !== "local-free") {
-    const text = await postTranscription("https://api.openai.com/v1/audio/transcriptions", audio, lang === "auto" ? undefined : lang, openai, "whisper-1");
-    if (text) return { text, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started, modelWarm: true };
+    const openaiResult = await postTranscription("https://api.openai.com/v1/audio/transcriptions", audio, lang === "auto" ? undefined : lang, openai, "whisper-1");
+    if (openaiResult.ok) return { text: openaiResult.text, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started, modelWarm: true };
   }
 
   return { text: "", provider: "none", mode: "rules", latencyMs: Date.now() - started, modelWarm: false };
@@ -259,11 +259,11 @@ function whisperLanguage(language?: string): string {
   return language === "zh-TW" ? "zh" : language;
 }
 
-async function transcribeLocal(endpoint: string, audio: Blob, language?: string): Promise<string | null> {
+async function transcribeLocal(endpoint: string, audio: Blob, language?: string): Promise<{ ok: boolean; text: string }> {
   const origin = originOf(endpoint);
   if (endpoint.includes("8178") || process.env.LOCAL_ASR_PROTOCOL === "whisper-cpp") {
     const whisper = await postWhisperInference(`${origin}/inference`, audio, language);
-    if (whisper) return whisper;
+    if (whisper.ok) return whisper;
   }
   const model = endpoint.includes("8000")
     ? process.env.LOCAL_QWEN_ASR_MODEL?.trim() || "Qwen3-ASR-1.7B"
@@ -271,7 +271,7 @@ async function transcribeLocal(endpoint: string, audio: Blob, language?: string)
   return postTranscription(endpoint, audio, language === "auto" ? undefined : language, undefined, model, 60000);
 }
 
-async function postWhisperInference(endpoint: string, audio: Blob, language?: string): Promise<string | null> {
+async function postWhisperInference(endpoint: string, audio: Blob, language?: string): Promise<{ ok: boolean; text: string }> {
   try {
     const form = new FormData();
     form.set("file", audio, audio.type.includes("wav") ? "speech.wav" : "speech.webm");
@@ -283,11 +283,11 @@ async function postWhisperInference(endpoint: string, audio: Blob, language?: st
       body: form,
       signal: AbortSignal.timeout(60000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return { ok: false, text: "" };
     const data = (await response.json().catch(() => null)) as { text?: string } | null;
-    return data?.text?.trim() || null;
+    return { ok: true, text: data?.text?.trim() ?? "" };
   } catch {
-    return null;
+    return { ok: false, text: "" };
   }
 }
 
@@ -298,7 +298,7 @@ async function postTranscription(
   apiKey?: string,
   model = "whisper-1",
   timeoutMs = 20000,
-): Promise<string | null> {
+): Promise<{ ok: boolean; text: string }> {
   try {
     const form = new FormData();
     const filename = audio.type.includes("wav") ? "speech.wav" : audio.type.includes("mpeg") ? "speech.mp3" : "speech.webm";
@@ -315,11 +315,11 @@ async function postTranscription(
       body: form,
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return { ok: false, text: "" };
     const data = (await response.json().catch(() => null)) as { text?: string } | null;
-    return data?.text?.trim() || null;
+    return { ok: true, text: data?.text?.trim() ?? "" };
   } catch {
-    return null;
+    return { ok: false, text: "" };
   }
 }
 
@@ -411,7 +411,7 @@ async function chatOllamaOnce(
         think: false,
         options: {
           temperature: 0.1,
-          num_predict: Math.min(512, Math.max(64, Math.ceil(text.length * 1.4))),
+          num_predict: Math.max(128, Math.ceil(text.length * 2)),
         },
         messages: [
           { role: "system", content: systemFor(options) },

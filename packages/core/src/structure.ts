@@ -24,13 +24,13 @@ export function structureText(
     .trim();
 
   if (lang === "en") {
-    next = next.replace(/\bi\b/g, "I");
-    next = next.replace(/(^|[.!?]\s+)([a-z])/g, (_, prefix: string, letter: string) => prefix + letter.toUpperCase());
-    if (next) next = next[0].toUpperCase() + next.slice(1);
+    next = next.replace(/(^|[^A-Za-z])i(?=[^A-Za-z]|$)/g, "$1I");
+    next = next.replace(/(^|[.!?]\s+)([a-z])(?![A-Z])/g, (_, prefix: string, letter: string) => prefix + letter.toUpperCase());
+    next = capitalizePreservingBrands(next, "en");
   }
   if (lang === "vi") {
     next = next.replace(/(^|[.!?]\s+)(\p{Ll})/gu, (_, prefix: string, letter: string) => prefix + letter.toLocaleUpperCase("vi-VN"));
-    if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
+    next = capitalizePreservingBrands(next, "vi");
   }
 
   const changes: TextChange[] = [];
@@ -43,4 +43,12 @@ export function structureText(
     });
   }
   return { text: next, changes };
+}
+
+function capitalizePreservingBrands(text: string, lang: "en" | "vi"): string {
+  if (!text) return text;
+  const first = text[0] ?? "";
+  const second = text[1] ?? "";
+  if (/[a-z]/.test(first) && /[A-Z]/.test(second)) return text;
+  return lang === "vi" ? first.toLocaleUpperCase("vi-VN") + text.slice(1) : first.toUpperCase() + text.slice(1);
 }

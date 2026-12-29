@@ -6,7 +6,10 @@ const VI_DIACRITIC =
 export function normalizeVietnamese(text: string): { text: string; changes: TextChange[] } {
   const original = text;
   let next = text.normalize("NFC");
-  next = next.replace(/\s+([,.;:!?])/g, "$1").replace(/([,.;:!?])(\S)/g, "$1 $2");
+  next = next.replace(/\s+([,.;:!?])/g, "$1").replace(/([,.;:!?])(\S)/g, (match, punct: string, nextChar: string, offset: number, source: string) => {
+    if (punct === "." && /\d/.test(source[offset - 1] ?? "") && /\d/.test(nextChar)) return match;
+    return `${punct} ${nextChar}`;
+  });
   next = next.replace(/\s{2,}/g, " ").trim();
   if (next) next = next[0].toLocaleUpperCase("vi-VN") + next.slice(1);
 

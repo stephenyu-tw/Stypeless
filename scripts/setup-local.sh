@@ -85,8 +85,8 @@ Language specialists:
   Japanese:   Fun-ASR-Nano-Multilingual
 
 4) Built-in warm ASR daemon (loads at process start, default port 8178)
-     STYLELESS_ASR_STUB=1 node scripts/local-asr-server.mjs
-     # Drop STYLELESS_ASR_STUB when whisper.cpp / a real model is installed.
+     WHISPER_CPP_MODEL=/path/to/ggml-model.bin node scripts/local-asr-server.mjs
+     # Test-only stub: STYPELESS_TEST_STUB=1 node scripts/local-asr-server.mjs
 
 Then start the studio:
   cd "$ROOT"

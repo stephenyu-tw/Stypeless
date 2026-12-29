@@ -14,6 +14,11 @@ describe("desktop packaging assets", () => {
     const pkg = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8"));
     assert.equal(pkg.build.mac.icon, "build/icon.icns");
     assert.equal(pkg.version, "0.2.0");
+    assert.match(pkg.scripts.prepack, /packages\/core/);
+    assert.match(readFileSync(resolve(root, "src/main.js"), "utf8"), /ELECTRON_RUN_AS_NODE/);
+    const verify = readFileSync(resolve(root, "scripts/verify-mac-signature.sh"), "utf8");
+    assert.match(verify, /Contents\/_CodeSignature\/CodeResources/);
+    assert.doesNotMatch(verify, /stapler validate "\$TARGET" \|\| true/);
   });
 
   it("rejects the broken linker-signed Electron signature from v0.1.1", () => {

@@ -17,6 +17,12 @@ if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(pkg.version)) {
 if (build.appId !== "app.stypeless.desktop") errors.push("appId must be app.stypeless.desktop");
 if (build.productName !== "Stypeless") errors.push("productName must be Stypeless");
 if (build.afterPack !== "scripts/after-pack.js") errors.push("afterPack must seal ad-hoc macOS signatures");
+if (!pkg.scripts?.prepack?.includes("packages/core") || !pkg.scripts?.predist?.includes("packages/core")) {
+  errors.push("desktop pack/dist must build packages/core first");
+}
+if (!JSON.stringify(build.extraResources ?? []).includes("packages/core/dist")) {
+  errors.push("extraResources must copy packages/core/dist for offline desktop fallback");
+}
 if (build.afterSign !== "scripts/notarize.js") errors.push("afterSign must run the notarize hook");
 if (build.mac?.notarize !== false) errors.push("mac.notarize must be false so afterSign is the only notarization path");
 if (build.directories?.buildResources !== "build") errors.push("buildResources must point at apps/desktop/build");

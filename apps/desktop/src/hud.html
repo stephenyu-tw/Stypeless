@@ -61,8 +61,10 @@
       let audioCtx;
       let worklet;
       let pcmChunks = [];
+      let sentChunks = 0;
       let progressiveTimer;
       let lastPartial = "";
+      let progressiveBusy = false;
       const LANG = { auto: "AUTO", "zh-TW": "ZH", en: "EN", ja: "JA", vi: "VI" };
 
       function downsampleTo16k(input, inputRate) {
@@ -146,16 +148,19 @@
         warmBadge.className = "badge " + (warm ? "warm" : "cold");
       }
 
-      async function transcribePcm() {
+      async function transcribePcm(incremental) {
         if (!pcmChunks.length || !audioCtx) return { text: "", latencyMs: 0 };
-        const wav = encodeWav(pcmChunks, audioCtx.sampleRate);
+        const slice = incremental ? pcmChunks.slice(sentChunks) : pcmChunks;
+        if (!slice.length) return { text: lastPartial, latencyMs: 0 };
+        const wav = encodeWav(slice, audioCtx.sampleRate);
         const result = await window.stypeless.transcribe({
-          buffer: Array.from(wav),
+          buffer: wav,
           mimeType: "audio/wav",
           filename: "speech.wav",
           language: config.sourceLang || "auto",
           mode: config.mode || "local-free",
         });
+        if (incremental) sentChunks = pcmChunks.length;
         return {
           text: result?.data?.text || "",
           latencyMs: result?.data?.latencyMs || 0,
@@ -184,15 +189,18 @@
       }
 
       async function progressiveTick() {
-        if (!listening || !pcmChunks.length) return;
+        if (!listening || !pcmChunks.length || progressiveBusy) return;
+        progressiveBusy = true;
         try {
-          const partial = await transcribePcm();
+          const partial = await transcribePcm(true);
           if (partial.text) {
-            lastPartial = partial.text;
-            status.textContent = partial.text.slice(0, 48);
+            lastPartial = `${lastPartial} ${partial.text}`.trim();
+            status.textContent = lastPartial.slice(0, 48);
           }
         } catch {
           // keep recording even if a partial chunk fails
+        } finally {
+          progressiveBusy = false;
         }
       }
 
@@ -200,17 +208,28 @@
         const detect = window.stypeless.detectActiveApp().then((name) => {
           appLabel.textContent = name;
         });
-        media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+        try {
+          media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+        } catch {
+          status.textContent = "Microphone permission denied";
+          return;
+        }
         audioCtx = new AudioContext();
+        await audioCtx.resume();
         await audioCtx.audioWorklet.addModule("pcm-worklet.js");
         const source = audioCtx.createMediaStreamSource(media);
         worklet = new AudioWorkletNode(audioCtx, "pcm-capture");
+        const silent = audioCtx.createGain();
+        silent.gain.value = 0;
         pcmChunks = [];
+        sentChunks = 0;
         lastPartial = "";
         worklet.port.onmessage = (event) => {
           pcmChunks.push(new Float32Array(event.data));
         };
         source.connect(worklet);
+        worklet.connect(silent);
+        silent.connect(audioCtx.destination);
         progressiveTimer = setInterval(progressiveTick, 2500);
         listening = true;
         status.textContent = "Listening…";
@@ -227,9 +246,9 @@
         media?.getTracks().forEach((track) => track.stop());
         const audioFinalizeMs = Date.now() - stopStarted;
         status.textContent = "Transcribing…";
-        const asr = await transcribePcm();
+        const asr = await transcribePcm(true);
         await audioCtx?.close().catch(() => undefined);
-        const raw = asr.text || lastPartial;
+        const raw = `${lastPartial} ${asr.text || ""}`.trim();
         if (!raw) {
           status.textContent = "No transcript";
           return;

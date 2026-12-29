@@ -1,16 +1,16 @@
 import type { Lang, TextChange } from "./types";
 
-const CUES: RegExp[] = [
-  /(?:\.{2,}|…+)\s*(?:啊|嗯)?(?:不對|不是這樣)[，,：:\s]*(?:應該是|更正為?|改成|換成)?[，,：:\s]*/g,
-  /(?:不對|不是這樣)[，,：:\s]+(?:應該是|更正為?|改成|換成)?[，,：:\s]*/g,
-  /(?:\.{2,}|…+)\s*(?:應該是|更正為|改成|換成)[，,：:\s]*/g,
-  /(?:\.{2,}|…+)?\s*あいや[、,\s]*/g,
-  /(?:\.{2,}|…+)\s*いや[、,\s]*/g,
-  /(?:じゃなくて|ではなくて)[、,\s]*/g,
-  /(?:\.{2,}|…+)\s*(?:no wait|wait no|i mean|rather|correction)[,:\s]*/gi,
-  /\b(?:no wait|wait no)\b[,:\s]*/gi,
-  /(?:\.{2,}|…+)\s*(?:à không|ý mình là|ý tôi là|nhầm(?: rồi)?)[,:\s]*/gi,
-  /\bà không\b[,:\s]*/gi,
+const CUE_PHRASES = [
+  "不是這樣",
+  "不對",
+  "あいや",
+  "じゃなくて",
+  "ではなくて",
+  "no wait",
+  "wait no",
+  "à không",
+  "ý mình là",
+  "ý tôi là",
 ];
 
 const ZH_TIME_TAIL =
@@ -22,15 +22,22 @@ const VI_TIME_TAIL =
   /(?:thứ\s*(?:hai|ba|tư|năm|sáu|bảy)|chủ nhật|hôm nay|ngày mai|ngày kia)(?:\s+lúc\s+\d{1,2}(?:\s*giờ(?:\s*(?:sáng|chiều|tối))?)?)?$/i;
 
 function findLastCue(text: string): { index: number; length: number } | null {
+  const lower = text.toLowerCase();
   let best: { index: number; length: number } | null = null;
-  for (const pattern of CUES) {
-    const re = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`);
-    let match: RegExpExecArray | null;
-    while ((match = re.exec(text))) {
-      if (!match[0].trim()) continue;
-      if (!best || match.index > best.index || (match.index === best.index && match[0].length > best.length)) {
-        best = { index: match.index, length: match[0].length };
+  for (const phrase of CUE_PHRASES) {
+    const needle = phrase.toLowerCase();
+    let from = 0;
+    while (from < lower.length) {
+      const index = lower.indexOf(needle, from);
+      if (index < 0) break;
+      let start = index;
+      let end = index + phrase.length;
+      while (start > 0 && /[\s.…]/.test(text[start - 1] ?? "")) start -= 1;
+      while (end < text.length && /[\s，,：:、]/.test(text[end] ?? "")) end += 1;
+      if (!best || start > best.index || (start === best.index && end - start > best.length)) {
+        best = { index: start, length: end - start };
       }
+      from = index + needle.length;
     }
   }
   return best;

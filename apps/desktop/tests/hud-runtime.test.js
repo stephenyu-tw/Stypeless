@@ -17,6 +17,8 @@ describe("HUD incremental capture helpers", () => {
     assert.equal(joinTranscriptSegments("明日確認", "します"), "明日確認します");
     assert.equal(joinTranscriptSegments("ship the", "dashboard"), "ship the dashboard");
     assert.equal(joinTranscriptSegments("xin chào", "anh"), "xin chào anh");
+    assert.equal(joinTranscriptSegments("今天開會。", "討論進度"), "今天開會。討論進度");
+    assert.equal(joinTranscriptSegments("今天開會，", "討論進度"), "今天開會，討論進度");
   });
 
   it("locks the chunk cursor, skips empty slices, and serializes stop", () => {

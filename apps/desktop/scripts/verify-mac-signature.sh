@@ -102,7 +102,8 @@ if [[ "${REQUIRE_GATEKEEPER:-}" == "1" ]]; then
     if grep -q "Authority=Developer ID" <<<"$DMG_DETAILS"; then
       spctl --assess --type open --context context:primary-signature -vv "$TARGET"
     else
-      echo "DMG is not Developer ID signed; verified the stapled .app inside the image instead"
+      echo "DMG is not Developer ID signed" >&2
+      exit 1
     fi
   fi
 fi

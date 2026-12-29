@@ -367,10 +367,10 @@ export async function routePolish(
 function isCjkChar(ch: string): boolean {
   const code = ch.charCodeAt(0);
   return (
-    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3000 && code <= 0x30ff) ||
     (code >= 0x3400 && code <= 0x9fff) ||
     (code >= 0xf900 && code <= 0xfaff) ||
-    (code >= 0xff66 && code <= 0xff9d)
+    (code >= 0xff00 && code <= 0xffef)
   );
 }
 

@@ -11,6 +11,7 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 - Failed paste-back keeps the dictated text on the clipboard and asks macOS for Accessibility permission.
 - Release DMGs are notarized and stapled after they are built, and `APPLE_API_KEY` accepts either a `.p8` path or key contents.
 - Rapid double-paste restores the original clipboard, unavailable local ASR fails immediately, long LLM chunks stay within the token cap, and Settings includes a clickable local setup guide.
+- Release DMGs keep the electron-builder signature instead of re-signing after the temporary keychain is gone, Gatekeeper verification fails closed on an unsigned DMG, and CJK punctuation no longer gets an extra join space.
 
 ## [0.2.0] - 2026-12-28
 

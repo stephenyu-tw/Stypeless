@@ -3,7 +3,7 @@ import { routePolish } from "./providers";
 
 export async function maybeLlmPolish(
   text: string,
-  options: PipelineOptions & { glossaryHints: string; localOnly: boolean; mode?: InferenceMode | "auto"; maskPii?: boolean },
+  options: PipelineOptions & { glossaryHints: string; localOnly: boolean; mode?: InferenceMode | "auto"; maskPii?: boolean; timeoutMs?: number },
 ): Promise<{ text: string; used: boolean; provider?: string; mode?: InferenceMode }> {
   const shouldMask = options.redactPii === true || options.maskPii === true;
   const input = shouldMask ? redactPii(text).text : text;

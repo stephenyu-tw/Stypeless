@@ -34,6 +34,21 @@ jobs:
             exit 1
           fi
 
+  macos-helper:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Compile and smoke-test the Swift helper
+        run: node apps/desktop/scripts/build-mac-helper.mjs --smoke
+      - name: Confirm helper binary exists
+        run: test -x apps/desktop/native/macos/dist/stypeless-mac-helper
+
   desktop-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 25

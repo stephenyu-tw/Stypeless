@@ -323,45 +323,71 @@ async function postTranscription(
   }
 }
 
+export const DEFAULT_LLM_POLISH_TIMEOUT_MS = 3000;
+
+export function clampPolishTimeoutMs(value: unknown, fallback = DEFAULT_LLM_POLISH_TIMEOUT_MS): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return fallback;
+  return Math.min(8000, Math.max(1500, Math.round(numeric)));
+}
+
 export async function routePolish(
   text: string,
-  options: PipelineOptions & { glossaryHints: string; localOnly: boolean; mode?: InferenceMode | "auto" },
+  options: PipelineOptions & { glossaryHints: string; localOnly: boolean; mode?: InferenceMode | "auto"; timeoutMs?: number },
 ): Promise<RouteResult> {
   const started = Date.now();
   const requested = options.mode ?? "auto";
+  const timeoutMs = clampPolishTimeoutMs(options.timeoutMs ?? process.env.LLM_POLISH_TIMEOUT_MS ?? DEFAULT_LLM_POLISH_TIMEOUT_MS);
+  const fallback: RouteResult = { text, used: false, provider: "rules", mode: "rules", latencyMs: 0 };
 
-  if (requested !== "cloud-turbo") {
-    const ollama = await chatOllama(text, options);
-    if (ollama) return { text: ollama, used: true, provider: "ollama", mode: "local-free", latencyMs: Date.now() - started };
-    const local = await chatOpenAiCompat(`${localLlmUrl()}/chat/completions`, "", defaultLocalLlmModel(), text, options, true);
-    if (local) return { text: local, used: true, provider: "local-llm", mode: "local-free", latencyMs: Date.now() - started };
+  const work = (async (): Promise<RouteResult> => {
+    const remaining = () => Math.max(250, timeoutMs - (Date.now() - started));
+    if (requested !== "cloud-turbo") {
+      const ollama = await chatOllama(text, { ...options, timeoutMs: remaining() });
+      if (ollama) return { text: ollama, used: true, provider: "ollama", mode: "local-free", latencyMs: Date.now() - started };
+      if (Date.now() - started >= timeoutMs) return { ...fallback, latencyMs: Date.now() - started };
+      const local = await chatOpenAiCompat(`${localLlmUrl()}/chat/completions`, "", defaultLocalLlmModel(), text, { ...options, timeoutMs: remaining() }, true);
+      if (local) return { text: local, used: true, provider: "local-llm", mode: "local-free", latencyMs: Date.now() - started };
+    }
+
+    if (!options.localOnly && requested !== "local-free") {
+      const groq = process.env.GROQ_API_KEY?.trim();
+      if (groq) {
+        const polished = await chatOpenAiCompat(
+          "https://api.groq.com/openai/v1/chat/completions",
+          groq,
+          process.env.GROQ_LLM_MODEL?.trim() || "llama-3.1-8b-instant",
+          text,
+          { ...options, timeoutMs: remaining() },
+        );
+        if (polished) return { text: polished, used: true, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started };
+      }
+      const openai = process.env.OPENAI_API_KEY?.trim();
+      if (openai) {
+        const polished = await chatOpenAiCompat("https://api.openai.com/v1/chat/completions", openai, "gpt-4o-mini", text, { ...options, timeoutMs: remaining() });
+        if (polished) return { text: polished, used: true, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started };
+      }
+      const anthropic = process.env.ANTHROPIC_API_KEY?.trim();
+      if (anthropic) {
+        const polished = await anthropicChat(anthropic, text, { ...options, timeoutMs: remaining() });
+        if (polished) return { text: polished, used: true, provider: "anthropic", mode: "cloud-turbo", latencyMs: Date.now() - started };
+      }
+    }
+
+    return { text, used: false, provider: "rules", mode: "rules", latencyMs: Date.now() - started };
+  })();
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<RouteResult>((resolve) => {
+        timer = setTimeout(() => resolve({ ...fallback, latencyMs: Date.now() - started }), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-
-  if (!options.localOnly && requested !== "local-free") {
-    const groq = process.env.GROQ_API_KEY?.trim();
-    if (groq) {
-      const polished = await chatOpenAiCompat(
-        "https://api.groq.com/openai/v1/chat/completions",
-        groq,
-        process.env.GROQ_LLM_MODEL?.trim() || "llama-3.1-8b-instant",
-        text,
-        options,
-      );
-      if (polished) return { text: polished, used: true, provider: "groq", mode: "cloud-turbo", latencyMs: Date.now() - started };
-    }
-    const openai = process.env.OPENAI_API_KEY?.trim();
-    if (openai) {
-      const polished = await chatOpenAiCompat("https://api.openai.com/v1/chat/completions", openai, "gpt-4o-mini", text, options);
-      if (polished) return { text: polished, used: true, provider: "openai", mode: "cloud-turbo", latencyMs: Date.now() - started };
-    }
-    const anthropic = process.env.ANTHROPIC_API_KEY?.trim();
-    if (anthropic) {
-      const polished = await anthropicChat(anthropic, text, options);
-      if (polished) return { text: polished, used: true, provider: "anthropic", mode: "cloud-turbo", latencyMs: Date.now() - started };
-    }
-  }
-
-  return { text, used: false, provider: "rules", mode: "rules", latencyMs: Date.now() - started };
 }
 
 function isCjkChar(ch: string): boolean {
@@ -404,7 +430,7 @@ function chunkForLlm(text: string, size = 2500): string[] {
 
 async function chatOllama(
   text: string,
-  options: PipelineOptions & { glossaryHints: string },
+  options: PipelineOptions & { glossaryHints: string; timeoutMs?: number },
 ): Promise<string | null> {
   const parts = chunkForLlm(text);
   const outputs: string[] = [];
@@ -419,7 +445,7 @@ async function chatOllama(
 
 async function chatOllamaOnce(
   text: string,
-  options: PipelineOptions & { glossaryHints: string },
+  options: PipelineOptions & { glossaryHints: string; timeoutMs?: number },
 ): Promise<string | null> {
   try {
     const response = await fetch(`${ollamaUrl()}/api/chat`, {
@@ -439,7 +465,7 @@ async function chatOllamaOnce(
           { role: "user", content: text },
         ],
       }),
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(clampPolishTimeoutMs(options.timeoutMs)),
     });
     if (!response.ok) return null;
     const data = (await response.json()) as { message?: { content?: string } };
@@ -454,7 +480,7 @@ async function chatOpenAiCompat(
   apiKey: string,
   model: string,
   text: string,
-  options: PipelineOptions & { glossaryHints: string },
+  options: PipelineOptions & { glossaryHints: string; timeoutMs?: number },
   allowLocal = false,
 ): Promise<string | null> {
   try {
@@ -473,7 +499,7 @@ async function chatOpenAiCompat(
           { role: "user", content: text },
         ],
       }),
-      signal: AbortSignal.timeout(allowLocal ? 30000 : 12000),
+      signal: AbortSignal.timeout(clampPolishTimeoutMs(options.timeoutMs, allowLocal ? 3000 : 3000)),
     });
     if (!response.ok) return null;
     const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
@@ -486,7 +512,7 @@ async function chatOpenAiCompat(
 async function anthropicChat(
   apiKey: string,
   text: string,
-  options: PipelineOptions & { glossaryHints: string },
+  options: PipelineOptions & { glossaryHints: string; timeoutMs?: number },
 ): Promise<string | null> {
   const parts = chunkForLlm(text);
   const outputs: string[] = [];
@@ -502,7 +528,7 @@ async function anthropicChat(
 async function anthropicChatOnce(
   apiKey: string,
   text: string,
-  options: PipelineOptions & { glossaryHints: string },
+  options: PipelineOptions & { glossaryHints: string; timeoutMs?: number },
 ): Promise<string | null> {
   try {
     const response = await fetch("https://api.anthropic.com/v1/messages", {
@@ -518,7 +544,7 @@ async function anthropicChatOnce(
         system: systemFor(options),
         messages: [{ role: "user", content: text }],
       }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(clampPolishTimeoutMs(options.timeoutMs)),
     });
     if (!response.ok) return null;
     const data = (await response.json()) as { content?: Array<{ text?: string }> };

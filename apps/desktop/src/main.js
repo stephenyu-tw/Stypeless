@@ -1,8 +1,14 @@
-const { app, BrowserWindow, clipboard, globalShortcut, ipcMain, safeStorage, screen, session, shell, systemPreferences } = require("electron");
+const { app, BrowserWindow, clipboard, globalShortcut, ipcMain, Menu, nativeImage, safeStorage, screen, session, shell, systemPreferences, Tray } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFile, spawn } = require("node:child_process");
 const { createClipboardRestoreController } = require("./clipboard-restore");
+const { transcribeWithRouting } = require("./asr-routing");
+const { mapContextToProfile, normalizeContext, summarizeContext } = require("./app-profile");
+const { clampLlmTimeoutMs, polishWithFallback } = require("./llm-timeout");
+const { createMacHelperClient, osascriptFrontApp, osascriptPaste } = require("./mac-helper");
+const { shouldUseNativePtt } = require("./hotkeys");
+const { buildTrayMenuTemplate, loginItemSettings, normalizeDictationStatus, readLaunchAtLogin } = require("./tray-menu");
 
 const DEFAULTS = {
   studioUrl: process.env.STYLELESS_STUDIO_URL || process.env.VOXFORGE_STUDIO_URL || "http://127.0.0.1:3000",
@@ -19,6 +25,8 @@ const DEFAULTS = {
   openaiKey: "",
   anthropicKey: "",
   onboarded: false,
+  launchAtLogin: false,
+  llmTimeoutMs: 3000,
 };
 
 const CONFIG_KEYS = new Set([
@@ -36,16 +44,23 @@ const CONFIG_KEYS = new Set([
   "openaiKey",
   "anthropicKey",
   "onboarded",
+  "launchAtLogin",
+  "llmTimeoutMs",
 ]);
 
 let hud;
 let settingsWin;
+let tray;
 let config = { ...DEFAULTS };
 let lastFrontApp = "";
+let lastContext = normalizeContext({});
 let asrChild = null;
 let asrStartPromise = null;
 let pasteQueue = Promise.resolve();
+let dictationStatus = "idle";
+let pttFallbackArmed = false;
 const clipboardRestore = createClipboardRestoreController();
+const macHelper = createMacHelperClient();
 let warmupSnapshot = {
   asr: "cold",
   llm: "cold",
@@ -82,6 +97,8 @@ function loadConfig() {
       groqKey: decryptSecret(raw.groqKey),
       openaiKey: decryptSecret(raw.openaiKey),
       anthropicKey: decryptSecret(raw.anthropicKey),
+      llmTimeoutMs: clampLlmTimeoutMs(raw.llmTimeoutMs ?? DEFAULTS.llmTimeoutMs),
+      launchAtLogin: Boolean(raw.launchAtLogin),
     };
   } catch {
     config = { ...DEFAULTS };
@@ -113,17 +130,35 @@ function sanitizePatch(patch = {}) {
   for (const [key, value] of Object.entries(patch)) {
     if (!CONFIG_KEYS.has(key)) continue;
     if (key === "studioUrl" && !isAllowedStudioUrl(value)) continue;
+    if (key === "llmTimeoutMs") {
+      next[key] = clampLlmTimeoutMs(value);
+      continue;
+    }
+    if (key === "launchAtLogin") {
+      next[key] = Boolean(value);
+      continue;
+    }
     next[key] = value;
   }
   return next;
 }
 
+function applyLoginItemSettings(openAtLogin = config.launchAtLogin) {
+  try {
+    app.setLoginItemSettings(loginItemSettings(openAtLogin));
+  } catch (error) {
+    console.error("setLoginItemSettings failed", error);
+  }
+}
+
 function saveConfig(patch = {}) {
   config = { ...config, ...sanitizePatch(patch) };
   persistConfig();
+  applyLoginItemSettings(config.launchAtLogin);
   hud?.webContents.send("config-updated", publicConfig());
   settingsWin?.webContents.send("config-updated", publicConfig());
   registerHotkeys();
+  refreshTray();
   return publicConfig();
 }
 
@@ -137,6 +172,8 @@ function publicConfig() {
     hasOpenaiKey: Boolean(config.openaiKey),
     hasAnthropicKey: Boolean(config.anthropicKey),
     warmup: warmupSnapshot,
+    launchAtLogin: Boolean(config.launchAtLogin),
+    llmTimeoutMs: clampLlmTimeoutMs(config.llmTimeoutMs),
   };
 }
 
@@ -375,7 +412,7 @@ function createSettings() {
   }
   settingsWin = new BrowserWindow({
     width: 760,
-    height: 760,
+    height: 820,
     title: "Stypeless",
     icon: path.join(__dirname, "..", "build", "icon.png"),
     webPreferences: {
@@ -390,30 +427,74 @@ function createSettings() {
   settingsWin.loadFile(path.join(__dirname, "settings.html"));
 }
 
-function pasteClipboard() {
-  return new Promise((resolve) => {
-    const platform = process.platform;
-    if (platform === "darwin") {
-      if (!systemPreferences.isTrustedAccessibilityClient(false)) {
-        systemPreferences.isTrustedAccessibilityClient(true);
-        resolve({ ok: false, error: "accessibility_denied" });
-        return;
-      }
-      execFile("osascript", ["-e", 'tell application "System Events" to keystroke "v" using command down'], (error, _stdout, stderr) => {
-        resolve(error ? { ok: false, error: stderr || error.message } : { ok: true });
-      });
-      return;
+function trayIcon() {
+  const iconPath = path.join(__dirname, "..", "build", "icon.png");
+  const image = nativeImage.createFromPath(iconPath);
+  if (image.isEmpty()) return nativeImage.createEmpty();
+  return image.resize({ width: 18, height: 18 });
+}
+
+function refreshTray() {
+  if (!tray) return;
+  const template = buildTrayMenuTemplate({
+    status: dictationStatus,
+    launchAtLogin: Boolean(config.launchAtLogin),
+    handlers: {
+      openSettings: () => createSettings(),
+      toggleLaunchAtLogin: (item) => {
+        saveConfig({ launchAtLogin: Boolean(item.checked) });
+      },
+      quit: () => app.quit(),
+    },
+  });
+  tray.setToolTip(`Stypeless · ${dictationStatus}`);
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+}
+
+function createTray() {
+  if (tray) {
+    refreshTray();
+    return tray;
+  }
+  tray = new Tray(trayIcon());
+  tray.on("click", () => {
+    hud?.showInactive();
+  });
+  refreshTray();
+  return tray;
+}
+
+async function pasteClipboard() {
+  const platform = process.platform;
+  if (platform === "darwin") {
+    if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+      systemPreferences.isTrustedAccessibilityClient(true);
+      return { ok: false, error: "accessibility_denied" };
     }
-    if (platform === "win32") {
+    if (macHelper.isReady()) {
+      const native = await macHelper.request("paste", {}, 800);
+      if (native?.ok) return { ok: true, via: "native" };
+    }
+    return osascriptPaste();
+  }
+  if (platform === "win32") {
+    return await new Promise((resolve) => {
       execFile("powershell", ["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^v')"], (error) => {
         resolve(error ? { ok: false, error: error.message } : { ok: true });
       });
-      return;
-    }
+    });
+  }
+  return await new Promise((resolve) => {
     execFile("xdotool", ["key", "ctrl+v"], (error) => {
       resolve(error ? { ok: false, error: error.message } : { ok: true });
     });
   });
+}
+
+function emitPtt(phase) {
+  if (phase === "down") hud?.webContents.send("ptt-down");
+  else hud?.webContents.send("ptt-up");
+  hud?.showInactive();
 }
 
 function registerHotkeys() {
@@ -422,11 +503,28 @@ function registerHotkeys() {
     hud?.webContents.send("toggle-dictation");
     hud?.showInactive();
   });
-  const pttOk = globalShortcut.register(config.pttHotkey || DEFAULTS.pttHotkey, () => {
-    hud?.webContents.send("ptt-dictation");
-    hud?.showInactive();
-  });
   if (!toggleOk) console.error("Failed to register toggle hotkey", config.toggleHotkey);
+
+  const nativePtt = shouldUseNativePtt({ platform: process.platform, helperReady: macHelper.isReady() });
+  if (nativePtt) {
+    macHelper.request("watchPtt", { hotkey: config.pttHotkey || DEFAULTS.pttHotkey }, 1500).then((result) => {
+      if (!result?.ok) registerFallbackPtt();
+    });
+    return;
+  }
+  registerFallbackPtt();
+}
+
+function registerFallbackPtt() {
+  const pttOk = globalShortcut.register(config.pttHotkey || DEFAULTS.pttHotkey, () => {
+    if (!pttFallbackArmed) {
+      pttFallbackArmed = true;
+      emitPtt("down");
+      return;
+    }
+    pttFallbackArmed = false;
+    emitPtt("up");
+  });
   if (!pttOk) console.error("Failed to register PTT hotkey", config.pttHotkey);
 }
 
@@ -445,13 +543,96 @@ function assertTrustedSender(event) {
   }
 }
 
+async function startNativeHelper() {
+  if (process.platform !== "darwin") return { ok: false, error: "not_darwin" };
+  const started = await macHelper.start();
+  if (!started.ok) return started;
+  macHelper.on("ptt-down", () => emitPtt("down"));
+  macHelper.on("ptt-up", () => {
+    pttFallbackArmed = false;
+    emitPtt("up");
+  });
+  macHelper.on("exit", () => {
+    registerHotkeys();
+  });
+  return started;
+}
+
+async function readActiveContext() {
+  if (process.platform === "darwin" && macHelper.isReady()) {
+    const result = await macHelper.request("context", {}, 800);
+    if (result?.ok && result.context) {
+      lastContext = normalizeContext(result.context, lastFrontApp || "Active app");
+      lastFrontApp = lastContext.appName;
+      return lastContext;
+    }
+  }
+  if (process.platform === "darwin") {
+    const fallback = await osascriptFrontApp();
+    lastContext = normalizeContext(fallback, lastFrontApp || "Active app");
+    lastFrontApp = lastContext.appName;
+    return lastContext;
+  }
+  if (process.platform === "win32") {
+    const name = await new Promise((resolve) => {
+      execFile(
+        "powershell",
+        ["-NoProfile", "-Command", "Add-Type @'\nusing System;\nusing System.Runtime.InteropServices;\nusing System.Text;\npublic class Fg {\n  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);\n}\n'@; $sb = New-Object System.Text.StringBuilder 512; [void][Fg]::GetWindowText([Fg]::GetForegroundWindow(), $sb, $sb.Capacity); $sb.ToString()"],
+        (error, stdout) => {
+          resolve(error ? "Active app" : stdout.trim() || "Active app");
+        },
+      );
+    });
+    lastContext = normalizeContext({ appName: name, source: "win32" }, "Active app");
+    return lastContext;
+  }
+  const name = await new Promise((resolve) => {
+    execFile("xdotool", ["getactivewindow", "getwindowname"], (error, stdout) => {
+      resolve(error ? "Unknown app" : stdout.trim());
+    });
+  });
+  lastContext = normalizeContext({ appName: name, source: "xdotool" }, "Unknown app");
+  return lastContext;
+}
+
+async function transcribeStudio(payload, bytes) {
+  return studioFetch("/api/transcribe", {
+    method: "POST",
+    body: buildTranscribeForm(payload, bytes),
+    timeoutMs: 60000,
+  });
+}
+
+async function transcribeQwen(payload, bytes) {
+  const qwen = await fetch("http://127.0.0.1:8000/v1/audio/transcriptions", {
+    method: "POST",
+    body: buildTranscribeForm(payload, bytes),
+    signal: AbortSignal.timeout(60000),
+  });
+  const data = await qwen.json().catch(() => ({}));
+  return { ok: qwen.ok, status: qwen.status, data };
+}
+
+async function transcribeWhisper(payload, bytes) {
+  const local = await fetch("http://127.0.0.1:8178/inference", {
+    method: "POST",
+    body: buildTranscribeForm(payload, bytes, whisperLanguage(payload?.language || config.sourceLang || "auto")),
+    signal: AbortSignal.timeout(60000),
+  });
+  const data = await local.json().catch(() => ({}));
+  return { ok: local.ok, status: local.status, data };
+}
+
 app.whenReady().then(async () => {
   loadConfig();
+  applyLoginItemSettings(config.launchAtLogin || readLaunchAtLogin(app.getLoginItemSettings()));
   grantMediaPermissions();
   if (process.platform === "darwin") {
     systemPreferences.askForMediaAccess("microphone").catch(() => undefined);
   }
   createHud();
+  createTray();
+  await startNativeHelper();
   registerHotkeys();
   if (!config.onboarded) createSettings();
   warmupModels().catch((error) => console.error("warmup failed", error));
@@ -491,12 +672,13 @@ ipcMain.handle("commit-text", async (event, text) => {
         hint: "Copied to clipboard — press Cmd+V to paste",
       };
     }
+    const restoreDelay = pasted.via === "native" ? 280 : 700;
     clipboardRestore.schedule(generation, () => {
       if (clipboard.readText() === next) {
         if (previousHtml) clipboard.write({ text: previousText, html: previousHtml });
         else clipboard.writeText(previousText);
       }
-    });
+    }, restoreDelay);
     return { ...pasted, pasteMs: Date.now() - started };
   });
   pasteQueue = run.catch(() => undefined);
@@ -505,30 +687,18 @@ ipcMain.handle("commit-text", async (event, text) => {
 
 ipcMain.handle("detect-active-app", async (event) => {
   assertTrustedSender(event);
-  if (process.platform === "darwin") {
-    return await new Promise((resolve) => {
-      execFile("osascript", ["-e", 'tell application "System Events" to get name of first application process whose frontmost is true'], (error, stdout) => {
-        lastFrontApp = error ? lastFrontApp || "Active app" : stdout.trim();
-        resolve(lastFrontApp);
-      });
-    });
-  }
-  if (process.platform === "win32") {
-    return await new Promise((resolve) => {
-      execFile(
-        "powershell",
-        ["-NoProfile", "-Command", "Add-Type @'\nusing System;\nusing System.Runtime.InteropServices;\nusing System.Text;\npublic class Fg {\n  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();\n  [DllImport(\"user32.dll\")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);\n}\n'@; $sb = New-Object System.Text.StringBuilder 512; [void][Fg]::GetWindowText([Fg]::GetForegroundWindow(), $sb, $sb.Capacity); $sb.ToString()"],
-        (error, stdout) => {
-          resolve(error ? "Active app" : stdout.trim() || "Active app");
-        },
-      );
-    });
-  }
-  return await new Promise((resolve) => {
-    execFile("xdotool", ["getactivewindow", "getwindowname"], (error, stdout) => {
-      resolve(error ? "Unknown app" : stdout.trim());
-    });
-  });
+  return readActiveContext();
+});
+
+ipcMain.handle("map-active-profile", async (event, context) => {
+  assertTrustedSender(event);
+  const normalized = normalizeContext(context || lastContext, lastFrontApp || "Active app");
+  const mapped = mapContextToProfile(normalized, config.profile || "slack");
+  return {
+    ...mapped,
+    label: summarizeContext(normalized),
+    context: normalized,
+  };
 });
 
 ipcMain.handle("get-health", async (event) => {
@@ -541,6 +711,7 @@ ipcMain.handle("get-health", async (event) => {
     asr: { status: whisper.ok ? "healthy" : "unreachable", latencyMs: whisper.latencyMs, warm: warmupSnapshot.asr },
     llm: { status: llm.ok ? "healthy" : "unreachable", latencyMs: llm.latencyMs, warm: warmupSnapshot.llm },
     warmup: warmupSnapshot,
+    helper: { ready: macHelper.isReady(), available: macHelper.available() },
     mode: whisper.ok || llm.ok ? "local-free" : config.groqKey || config.openaiKey || config.anthropicKey ? "cloud-turbo" : "rules",
   };
 });
@@ -563,38 +734,12 @@ ipcMain.handle("transcribe-audio", async (event, payload) => {
     : rawBuffer instanceof Uint8Array
       ? Buffer.from(rawBuffer)
       : Buffer.from(rawBuffer || []);
-  try {
-    const remote = await studioFetch("/api/transcribe", {
-      method: "POST",
-      body: buildTranscribeForm(payload, bytes),
-      timeoutMs: 60000,
-    });
-    if (remote.ok) return remote;
-  } catch {
-    // Studio may be offline; talk to local ASR backends directly.
-  }
-  try {
-    const qwen = await fetch("http://127.0.0.1:8000/v1/audio/transcriptions", {
-      method: "POST",
-      body: buildTranscribeForm(payload, bytes),
-      signal: AbortSignal.timeout(60000),
-    });
-    const data = await qwen.json().catch(() => ({}));
-    if (qwen.ok) return { ok: true, status: qwen.status, data };
-  } catch {
-    // Qwen / mlx-audio is optional.
-  }
-  try {
-    const local = await fetch("http://127.0.0.1:8178/inference", {
-      method: "POST",
-      body: buildTranscribeForm(payload, bytes, whisperLanguage(payload?.language || config.sourceLang || "auto")),
-      signal: AbortSignal.timeout(60000),
-    });
-    const data = await local.json().catch(() => ({}));
-    return { ok: local.ok, status: local.status, data };
-  } catch (error) {
-    return { ok: false, status: 503, data: { error: error instanceof Error ? error.message : "asr_unavailable" } };
-  }
+  return transcribeWithRouting({
+    mode: payload?.mode || config.mode || "local-free",
+    studio: () => transcribeStudio(payload, bytes),
+    qwen: () => transcribeQwen(payload, bytes),
+    whisper: () => transcribeWhisper(payload, bytes),
+  });
 });
 
 async function localDictate(payload = {}) {
@@ -641,23 +786,59 @@ async function localDictate(payload = {}) {
 
 ipcMain.handle("dictate-text", async (event, payload) => {
   assertTrustedSender(event);
-  try {
-    const remote = await studioFetch("/api/dictate", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload || {}),
-      timeoutMs: 45000,
-    });
-    if (remote.ok) return remote;
-  } catch {
-    // Fall through to the in-process rule engine so file:// HUD never depends on CORS or a live Next server.
+  const timeoutMs = clampLlmTimeoutMs(payload?.llmTimeoutMs ?? config.llmTimeoutMs);
+  const rules = await localDictate(payload || {});
+  const rulesText = rules?.data?.polished || payload?.text || "";
+  const polished = await polishWithFallback({
+    rulesText,
+    timeoutMs,
+    polish: async () => {
+      const remote = await studioFetch("/api/dictate", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...(payload || {}), llmTimeoutMs: timeoutMs }),
+        timeoutMs: timeoutMs + 400,
+      });
+      if (!remote.ok) throw new Error(remote.data?.error || "dictate_failed");
+      return {
+        text: remote.data?.polished || rulesText,
+        polished: remote.data?.polished || rulesText,
+        used: Boolean(remote.data?.llmUsed),
+        llmUsed: Boolean(remote.data?.llmUsed),
+        provider: remote.data?.provider,
+        telemetry: remote.data?.telemetry,
+        data: remote.data,
+      };
+    },
+  });
+  if (polished.data?.data) {
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        ...rules.data,
+        ...polished.data.data,
+        polished: polished.text,
+        telemetry: {
+          ...(polished.data.data.telemetry || {}),
+          llmMs: polished.llmMs,
+          llmTimedOut: Boolean(polished.timedOut),
+        },
+      },
+    };
   }
-  try {
-    return await localDictate(payload || {});
-  } catch {
-    const raw = String(payload?.text || "");
-    return { ok: true, status: 200, data: { raw, polished: raw, mode: "rules", provider: "desktop-raw-fallback" } };
-  }
+  return {
+    ok: true,
+    status: 200,
+    data: {
+      ...rules.data,
+      polished: polished.text || rulesText,
+      mode: "rules",
+      provider: polished.provider || "desktop-core",
+      llmUsed: false,
+      telemetry: { llmMs: polished.llmMs || 0, llmTimedOut: Boolean(polished.timedOut) },
+    },
+  };
 });
 
 ipcMain.handle("get-permissions", async (event) => {
@@ -677,8 +858,20 @@ ipcMain.handle("open-setup-docs", async (event) => {
   return { ok: true };
 });
 
+ipcMain.on("dictation-status", (event, status) => {
+  try {
+    assertTrustedSender(event);
+  } catch {
+    return;
+  }
+  dictationStatus = normalizeDictationStatus(status);
+  refreshTray();
+});
+
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
+  hud?.webContents.send("teardown-capture");
+  macHelper.stop().catch(() => undefined);
   if (asrChild) asrChild.kill();
 });
 app.on("activate", () => {

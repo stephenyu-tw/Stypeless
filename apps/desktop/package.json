@@ -8,13 +8,13 @@
   "author": "Stypeless contributors",
   "scripts": {
     "start": "electron .",
-    "prepack": "npm run build --prefix ../../packages/core && node scripts/bundle-core.mjs",
+    "prepack": "npm run build --prefix ../../packages/core && node scripts/bundle-core.mjs && node scripts/build-mac-helper.mjs",
     "pack": "node scripts/run-electron-builder.js --dir",
-    "predist": "npm run build --prefix ../../packages/core && node scripts/bundle-core.mjs",
+    "predist": "npm run build --prefix ../../packages/core && node scripts/bundle-core.mjs && node scripts/build-mac-helper.mjs",
     "dist": "node scripts/run-electron-builder.js",
     "validate": "node scripts/validate-packaging.mjs",
     "test": "node scripts/validate-packaging.mjs && node --test tests/*.test.js",
-    "lint": "node --check src/main.js && node --check src/preload.js && node --check src/hud-helpers.js && node --check src/clipboard-restore.js && node --check scripts/notarize.js && node --check scripts/after-pack.js && node --check scripts/after-all-artifact-build.js && node --check scripts/apple-api-key.js && node --check scripts/mac-sign.js && node --check scripts/run-electron-builder.js && node --check scripts/bundle-core.mjs"
+    "lint": "node --check src/main.js && node --check src/preload.js && node --check src/hud-helpers.js && node --check src/clipboard-restore.js && node --check src/pcm-audio.js && node --check src/dictation-session.js && node --check src/asr-routing.js && node --check src/app-profile.js && node --check src/llm-timeout.js && node --check src/tray-menu.js && node --check src/hotkeys.js && node --check src/mac-helper.js && node --check src/pcm-worklet.js && node --check scripts/notarize.js && node --check scripts/after-pack.js && node --check scripts/after-all-artifact-build.js && node --check scripts/apple-api-key.js && node --check scripts/mac-sign.js && node --check scripts/run-electron-builder.js && node --check scripts/bundle-core.mjs && node --check scripts/build-mac-helper.mjs"
   },
   "build": {
     "appId": "app.stypeless.desktop",
@@ -42,6 +42,10 @@
       {
         "from": "../../packages/core/dist",
         "to": "core"
+      },
+      {
+        "from": "native/macos/dist",
+        "to": "native"
       }
     ],
     "asar": true,

@@ -70,6 +70,9 @@ jobs:
         env:
           GITHUB_REF: ${{ github.ref }}
       - run: npm run build -w @stypeless/core
+      - name: Compile macOS native helper
+        if: runner.os == 'macOS'
+        run: node apps/desktop/scripts/build-mac-helper.mjs --smoke
       - name: Verify Electron is installed and pinned
         shell: bash
         run: |
@@ -150,6 +153,17 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run dist -w @stypeless/desktop -- ${{ matrix.dist_args }} --publish never
+      - name: Verify packaged macOS helper
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          helper="$(find apps/desktop/release -path '*Stypeless.app/Contents/Resources/native/stypeless-mac-helper' -print -quit)"
+          if [[ -z "$helper" || ! -x "$helper" ]]; then
+            echo "packaged stypeless-mac-helper missing"
+            find apps/desktop/release -maxdepth 5 -type d | head
+            exit 1
+          fi
+          "$helper" ping
       - name: Verify packaged core fallback
         shell: bash
         run: |

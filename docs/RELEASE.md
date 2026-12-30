@@ -102,7 +102,7 @@ base64 -i DeveloperIDApplication.p12 | pbcopy
 | `APPLE_API_KEY_ID` | Key ID |
 | `APPLE_API_ISSUER` | Issuer UUID |
 
-When `CSC_LINK` is present, electron-builder signs the app and nested helpers/frameworks with Hardened Runtime (`hardenedRuntime: true`, `--options runtime`) and `entitlements.mac.plist` (microphone / audio-input, Apple Events, JIT). `dmg.sign` stays enabled, `afterSign` submits the `.app` with `notarytool` via `@electron/notarize` and staples the ticket, and `afterAllArtifactBuild` repeats that submission for each `.dmg`.
+When `CSC_LINK` is present, electron-builder signs the app and nested helpers/frameworks with Hardened Runtime (`hardenedRuntime: true`, `--options runtime`) and `entitlements.mac.plist` (microphone / audio-input, Apple Events, JIT). macOS pack/dist also compiles `stypeless-mac-helper` with `swiftc` and copies it to `Contents/Resources/native/`. `dmg.sign` stays enabled, `afterSign` submits the `.app` with `notarytool` via `@electron/notarize` and staples the ticket, and `afterAllArtifactBuild` repeats that submission for each `.dmg`.
 
 Release jobs verify:
 

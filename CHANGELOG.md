@@ -13,6 +13,7 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 - Local-free dictation talks to the warmed local ASR backends before probing Studio.
 - Stop no longer waits for an in-flight progressive transcription; stale partials are ignored and only the unsent tail (or a clean full buffer) is sent.
 - LLM polish uses a short configurable timeout (default 3s) and falls back to deterministic rules-engine text.
+- Stop waits for the AudioWorklet tail flush, progressive `sentChunks` updates are generation-scoped, the macOS helper is a universal macOS 11+ binary, and native paste no longer falls back to `osascript` after a helper timeout.
 
 ### Fixed
 - Ad-hoc macOS builds no longer enable Hardened Runtime, which made `Stypeless.app` abort at launch with a dyld Team ID mismatch against `Electron Framework.framework`.

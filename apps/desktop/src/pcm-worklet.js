@@ -24,6 +24,7 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         this.capturing = false;
         this.ring = [];
         this.ringSamples = 0;
+        this.port.postMessage({ type: "flush-complete" });
       }
       if (data.cmd === "flush") this.flushPending();
     };

@@ -48,6 +48,8 @@
     <script src="hud-helpers.js"></script>
     <script src="pcm-audio.js"></script>
     <script src="dictation-session.js"></script>
+    <script src="capture-session.js"></script>
+    <script src="ptt-session.js"></script>
     <script>
       const status = document.getElementById("status");
       const appLabel = document.getElementById("app");
@@ -68,6 +70,10 @@
       let sourceNode;
       let silentGain;
       let captureReady = false;
+      let captureDirty = false;
+      let idleTimer;
+      let flushWaiter;
+      const captureSink = window.StypelessCapture.createCaptureSink();
       let pcmChunks = [];
       let sentChunks = 0;
       let progressiveTimer;
@@ -78,11 +84,15 @@
       let lastAsrError = "";
       let activeProfile = "slack";
       const sessionGate = window.StypelessSession.createSessionGate();
+      const chunkCursor = window.StypelessCapture.createChunkCursor(sessionGate);
       const LANG = { auto: "AUTO", "zh-TW": "ZH", en: "EN", ja: "JA", vi: "VI" };
       const joinTranscriptSegments = window.StypelessHud.joinTranscriptSegments;
       const prepareAsrChunks = window.StypelessPcm.prepareAsrChunks;
       const planFinalFlush = window.StypelessSession.planFinalFlush;
       const joinFinalTranscript = window.StypelessSession.joinFinalTranscript;
+      const waitForFlush = window.StypelessCapture.waitForFlush;
+      const pttAction = window.StypelessPtt.pttAction;
+      const IDLE_MIC_MS = 90000;
 
       function reportStatus(next) {
         window.stypeless.reportStatus?.(next);
@@ -117,7 +127,7 @@
         warmBadge.className = "badge " + (warm ? "warm" : "cold");
       }
 
-      async function transcribePcm(incremental, sliceOverride, trimTrailing) {
+      async function transcribePcm(incremental, sliceOverride, trimTrailing, generation) {
         if (!pcmChunks.length || !audioCtx) return { text: "", latencyMs: 0, ok: false, status: lastAsrStatus };
         const endIdx = pcmChunks.length;
         const slice = sliceOverride || (incremental ? pcmChunks.slice(sentChunks, endIdx) : pcmChunks.slice(0, endIdx));
@@ -128,7 +138,7 @@
           padMs: 120,
         });
         if (prepared.silent) {
-          if (incremental) sentChunks = endIdx;
+          if (incremental) sentChunks = chunkCursor.commit(generation, endIdx, sessionGate.isCurrent(generation));
           return { text: "", latencyMs: 0, ok: true, status: 200, silent: true };
         }
         const result = await window.stypeless.transcribe({
@@ -140,7 +150,7 @@
         });
         lastAsrStatus = result?.status || 0;
         lastAsrError = result?.data?.error || result?.data?.detail || "";
-        if (incremental && result?.ok) sentChunks = endIdx;
+        if (incremental && result?.ok) sentChunks = chunkCursor.commit(generation, endIdx, sessionGate.isCurrent(generation));
         return {
           text: result?.data?.text || "",
           latencyMs: result?.data?.latencyMs || 0,
@@ -178,7 +188,7 @@
         progressiveBusy = true;
         progressivePromise = (async () => {
           try {
-            const partial = await transcribePcm(true);
+            const partial = await transcribePcm(true, undefined, undefined, generation);
             if (!sessionGate.isCurrent(generation) || !listening) return;
             if (partial.text) {
               lastPartial = joinTranscriptSegments(lastPartial, partial.text);
@@ -215,9 +225,32 @@
         }
       }
 
+      function tracksLive() {
+        return Boolean(media && media.getTracks().some((track) => track.readyState === "live"));
+      }
+
+      function armIdleMic() {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          if (listening) return;
+          media?.getTracks().forEach((track) => {
+            track.enabled = false;
+          });
+          audioCtx?.suspend?.().catch(() => undefined);
+        }, IDLE_MIC_MS);
+      }
+
+      async function wakeMic() {
+        media?.getTracks().forEach((track) => {
+          track.enabled = true;
+        });
+        if (audioCtx?.state === "suspended") await audioCtx.resume();
+        clearTimeout(idleTimer);
+      }
+
       async function prewarmCapture() {
-        if (captureReady && media && audioCtx && worklet) {
-          if (audioCtx.state === "suspended") await audioCtx.resume();
+        if (captureReady && media && audioCtx && worklet && tracksLive() && !captureDirty) {
+          await wakeMic();
           return true;
         }
         await teardownCapture();
@@ -231,16 +264,27 @@
         silentGain.gain.value = 0;
         worklet.port.postMessage({ cmd: "config", batchSize: 2048 });
         worklet.port.onmessage = (event) => {
-          if (!listening) return;
-          pcmChunks.push(new Float32Array(event.data));
+          const payload = event.data;
+          if (payload && payload.type === "flush-complete") {
+            flushWaiter?.();
+            return;
+          }
+          const chunk = payload instanceof Float32Array ? payload : new Float32Array(payload);
+          if (captureSink.accept(chunk)) pcmChunks = captureSink.snapshot();
         };
         sourceNode.connect(worklet);
         worklet.connect(silentGain);
         silentGain.connect(audioCtx.destination);
         media.getTracks().forEach((track) => {
           track.enabled = true;
+          track.addEventListener("ended", () => {
+            captureReady = false;
+            captureDirty = true;
+          });
         });
         captureReady = true;
+        captureDirty = false;
+        armIdleMic();
         return true;
       }
 
@@ -260,8 +304,11 @@
         const detect = applyActiveContext();
         try {
           await prewarmCapture();
+          await wakeMic();
+          captureSink.start();
           pcmChunks = [];
           sentChunks = 0;
+          chunkCursor.reset();
           lastPartial = "";
           lastAsrStatus = 0;
           lastAsrError = "";
@@ -282,12 +329,23 @@
         }
       }
 
+      async function flushCaptureTail() {
+        captureSink.beginFlush();
+        const ack = new Promise((resolve) => {
+          flushWaiter = resolve;
+        });
+        worklet?.port.postMessage({ cmd: "stop" });
+        await waitForFlush(ack, 250);
+        flushWaiter = undefined;
+        pcmChunks = captureSink.finishFlush();
+      }
+
       async function stopListening() {
         const stopStarted = Date.now();
-        listening = false;
         status.classList.remove("live");
         clearInterval(progressiveTimer);
-        worklet?.port.postMessage({ cmd: "stop" });
+        await flushCaptureTail();
+        listening = false;
         const generation = sessionGate.next();
         const busy = progressiveBusy;
         progressiveBusy = false;
@@ -303,7 +361,7 @@
         let asr = { text: "", latencyMs: 0, modelWarm: false, status: lastAsrStatus, error: lastAsrError };
         try {
           const slice = pcmChunks.slice(plan.from, plan.to);
-          asr = await transcribePcm(plan.mode === "tail", slice, true);
+          asr = await transcribePcm(plan.mode === "tail", slice, true, generation);
         } catch {
           asr = { ...asr, status: lastAsrStatus || 503, error: lastAsrError || "asr_unavailable" };
         }
@@ -347,6 +405,8 @@
         else if (paste?.clipboardPreserved) status.textContent = "Copied to clipboard — press Cmd+V to paste";
         else status.textContent = `Paste failed: ${paste?.error || "unknown"}`;
         reportStatus("idle");
+        if (captureDirty) prewarmCapture().catch(() => undefined);
+        else armIdleMic();
       }
 
       async function toggle() {
@@ -378,7 +438,8 @@
 
       async function startPtt() {
         pttHeld = true;
-        if (session === "starting" || session === "stopping" || listening) return;
+        const action = pttAction({ phase: "down", listening, session, held: pttHeld });
+        if (action === "defer-start" || action === "ignore") return;
         session = "starting";
         try {
           await startListening();
@@ -392,8 +453,8 @@
 
       async function stopPtt() {
         pttHeld = false;
-        if (session === "starting") return;
-        if (!(session === "listening" || listening)) return;
+        const action = pttAction({ phase: "up", listening, session, held: false });
+        if (action === "defer-stop" || action === "ignore") return;
         session = "stopping";
         try {
           await stopListening();
@@ -404,6 +465,9 @@
           session = "idle";
           status.classList.remove("live");
           reportStatus("idle");
+          if (pttAction({ phase: "idle", listening, session, held: pttHeld }) === "start") {
+            await startPtt();
+          }
         }
       }
 
@@ -419,6 +483,7 @@
         teardownCapture().catch(() => undefined);
       });
       navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+        captureDirty = true;
         if (listening) return;
         prewarmCapture().catch(() => undefined);
       });

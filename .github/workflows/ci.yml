@@ -47,7 +47,12 @@ jobs:
       - name: Compile and smoke-test the Swift helper
         run: node apps/desktop/scripts/build-mac-helper.mjs --smoke
       - name: Confirm helper binary exists
-        run: test -x apps/desktop/native/macos/dist/stypeless-mac-helper
+        run: |
+          test -x apps/desktop/native/macos/dist/stypeless-mac-helper
+          lipo -archs apps/desktop/native/macos/dist/stypeless-mac-helper | tee /tmp/helper-archs.txt
+          grep -q arm64 /tmp/helper-archs.txt
+          grep -q x86_64 /tmp/helper-archs.txt
+          file apps/desktop/native/macos/dist/stypeless-mac-helper
 
   desktop-smoke:
     runs-on: ubuntu-latest

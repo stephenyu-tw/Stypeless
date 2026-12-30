@@ -5,11 +5,16 @@ const { resolve } = require("node:path");
 const { createBatcher, trimSilence, prepareAsrChunks, DEFAULT_BATCH_SIZE } = require("../src/pcm-audio");
 const { planFinalFlush, joinFinalTranscript, createSessionGate } = require("../src/dictation-session");
 const { transcribeOrder, transcribeWithRouting, shouldProbeStudioFirst } = require("../src/asr-routing");
-const { polishWithFallback, clampLlmTimeoutMs } = require("../src/llm-timeout");
+const { polishWithFallback, clampLlmTimeoutMs, withTimeout } = require("../src/llm-timeout");
 const { mapContextToProfile, summarizeContext, normalizeContext } = require("../src/app-profile");
 const { buildTrayMenuTemplate, loginItemSettings, statusLabel, readLaunchAtLogin } = require("../src/tray-menu");
-const { pttAction, parseAccelerator, shouldUseNativePtt } = require("../src/hotkeys");
+const { pttAction, parseAccelerator, shouldUseNativePtt, hotkeysChanged } = require("../src/hotkeys");
 const { joinTranscriptSegments } = require("../src/hud-helpers");
+const { simulateWorkletCapture, createChunkCursor } = require("../src/capture-session");
+const { shouldFallbackToOsascript, pasteFailureNotice } = require("../src/paste-policy");
+const { createMacHelperClient } = require("../src/mac-helper");
+const { EventEmitter } = require("node:events");
+const { PassThrough } = require("node:stream");
 
 describe("fixed-batch PCM chunking", () => {
   it("emits 2048-sample batches and keeps a remainder until flush", () => {
@@ -185,9 +190,180 @@ describe("push-to-talk state machine", () => {
     assert.equal(pttAction({ phase: "down", listening: false, session: "idle" }), "start");
     assert.equal(pttAction({ phase: "up", listening: true, session: "listening" }), "stop");
     assert.equal(pttAction({ phase: "down", listening: true, session: "listening" }), "ignore");
+    assert.equal(pttAction({ phase: "down", listening: false, session: "stopping", held: true }), "defer-start");
+    assert.equal(pttAction({ phase: "idle", listening: false, session: "idle", held: true }), "start");
     assert.equal(parseAccelerator("Alt+Space").key, "Space");
+    assert.equal(hotkeysChanged({ toggleHotkey: "A", pttHotkey: "B" }, { toggleHotkey: "A", pttHotkey: "B" }), false);
+    assert.equal(hotkeysChanged({ toggleHotkey: "A", pttHotkey: "B" }, { toggleHotkey: "A", pttHotkey: "C" }), true);
     assert.equal(shouldUseNativePtt({ platform: "darwin", helperReady: true }), true);
     assert.equal(shouldUseNativePtt({ platform: "linux", helperReady: true }), false);
+  });
+});
+
+describe("B1 tail flush keeps a non-multiple-of-2048 stream", () => {
+  it("loses no samples when stop waits for the worklet flush", () => {
+    const kept = simulateWorkletCapture(2500, { batchSize: 2048, quantum: 128 });
+    assert.equal(kept.samples, 2500);
+    const dropped = simulateWorkletCapture(2500, { batchSize: 2048, quantum: 128, dropTailBeforeFlush: true });
+    assert.ok(dropped.samples < 2500);
+    assert.equal(dropped.samples, 2048);
+  });
+});
+
+describe("B2 cross-turn sentChunks isolation", () => {
+  it("ignores Turn 1 progressive completion after Turn 2 has started", async () => {
+    const gate = createSessionGate();
+    const cursor = createChunkCursor(gate);
+    const turn1 = gate.next();
+    let resolveTurn1;
+    const turn1Progressive = new Promise((resolve) => {
+      resolveTurn1 = resolve;
+    }).then(() => {
+      cursor.commit(turn1, 6, true);
+      return cursor.value();
+    });
+    gate.next();
+    cursor.reset();
+    const turn2 = gate.current();
+    cursor.commit(turn2, 1, true);
+    resolveTurn1();
+    const afterLateTurn1 = await turn1Progressive;
+    assert.equal(afterLateTurn1, 1);
+    assert.equal(cursor.value(), 1);
+  });
+});
+
+describe("paste fallback policy", () => {
+  it("falls back only when the helper explicitly did not paste", () => {
+    assert.equal(shouldFallbackToOsascript({ helperReady: false }), true);
+    assert.equal(shouldFallbackToOsascript({ helperReady: true, native: { ok: false, error: "accessibility_denied" } }), true);
+    assert.equal(shouldFallbackToOsascript({ helperReady: true, native: { ok: false, error: "helper_timeout" } }), false);
+    assert.equal(shouldFallbackToOsascript({ helperReady: true, native: { ok: false, error: "helper_exited" } }), false);
+    assert.equal(pasteFailureNotice({ error: "helper_timeout" }).clipboardPreserved, true);
+  });
+});
+
+describe("AX secure field sanitizing", () => {
+  it("drops selected text from password fields", () => {
+    const secure = normalizeContext({ role: "AXSecureTextField", selectedText: "hunter2" });
+    assert.equal(secure.selectedText, "");
+    const normal = normalizeContext({ role: "AXTextField", selectedText: "hello" });
+    assert.equal(normal.selectedText, "hello");
+  });
+});
+
+describe("LLM late rejection safety", () => {
+  it("does not surface an unhandled rejection after timeout", async () => {
+    let unhandled = false;
+    const onUnhandled = () => {
+      unhandled = true;
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const late = new Promise((_, reject) => setTimeout(() => reject(new Error("late boom")), 40));
+    const result = await withTimeout(late, 10, () => ({ timedOut: true }));
+    assert.equal(result.timedOut, true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    process.removeListener("unhandledRejection", onUnhandled);
+    assert.equal(unhandled, false);
+  });
+});
+
+function createFakeHelper(options = {}) {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stdin = new PassThrough();
+  child.stderr = new PassThrough();
+  child.killed = false;
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", 0);
+  };
+  child.stdin.on("data", (buf) => {
+    if (options.ignoreStdin) return;
+    let message;
+    try {
+      message = JSON.parse(String(buf));
+    } catch {
+      return;
+    }
+    if (options.malformed) {
+      child.stdout.write("not-json\n");
+      return;
+    }
+    if (message.cmd === "quit") {
+      child.stdout.write(`${JSON.stringify({ id: message.id, ok: true })}\n`);
+      return;
+    }
+    child.stdout.write(`${JSON.stringify({ id: message.id, ok: true, echo: message.cmd })}\n`);
+  });
+  if (options.ready !== false) {
+    setImmediate(() => child.stdout.write(`${JSON.stringify({ event: "ready", version: "test" })}\n`));
+  }
+  return child;
+}
+
+describe("mac-helper IPC edge cases", () => {
+  it("starts, answers requests, and ignores malformed JSON", async () => {
+    const child = createFakeHelper({ malformed: false });
+    const helper = createMacHelperClient({
+      platform: "darwin",
+      spawnFn: () => child,
+      binaryPath: "/tmp/fake-stypeless-helper",
+      autoRestart: false,
+    });
+    const started = await helper.start();
+    assert.equal(started.ok, true);
+    child.stdout.write("not-json\n");
+    const ping = await helper.request("ping", {}, 500);
+    assert.equal(ping.ok, true);
+    await helper.stop();
+  });
+
+  it("kills a helper that never becomes ready", async () => {
+    const child = createFakeHelper({ ready: false });
+    const helper = createMacHelperClient({
+      platform: "darwin",
+      spawnFn: () => child,
+      binaryPath: "/tmp/fake-stypeless-helper",
+      autoRestart: false,
+      startTimeoutMs: 40,
+    });
+    const started = await helper.start();
+    assert.equal(started.ok, false);
+    assert.equal(started.error, "helper_start_timeout");
+    assert.equal(child.killed, true);
+  });
+
+  it("returns helper_timeout and helper_exited without throwing", async () => {
+    const child = createFakeHelper({ ignoreStdin: true });
+    const helper = createMacHelperClient({
+      platform: "darwin",
+      spawnFn: () => child,
+      binaryPath: "/tmp/fake-stypeless-helper",
+      autoRestart: false,
+    });
+    await helper.start();
+    const timed = await helper.request("paste", {}, 30);
+    assert.equal(timed.error, "helper_timeout");
+    child.emit("exit", 1);
+    const exited = await helper.request("paste", {}, 30);
+    assert.equal(exited.ok, false);
+    await helper.stop();
+  });
+
+  it("survives stdin EPIPE errors", async () => {
+    const child = createFakeHelper();
+    const helper = createMacHelperClient({
+      platform: "darwin",
+      spawnFn: () => child,
+      binaryPath: "/tmp/fake-stypeless-helper",
+      autoRestart: false,
+    });
+    await helper.start();
+    child.stdin.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    const result = await helper.request("ping", {}, 200);
+    assert.equal(typeof result.ok, "boolean");
+    await helper.stop();
   });
 });
 

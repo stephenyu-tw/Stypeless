@@ -33,14 +33,26 @@ function summarizeContext(context = {}) {
   return appName || windowTitle || "Active app";
 }
 
+function isSecureField(role, subrole) {
+  const haystack = `${role || ""} ${subrole || ""}`.toLowerCase();
+  return haystack.includes("secure") || haystack.includes("password");
+}
+
+function capText(value, limit) {
+  const text = String(value || "");
+  return text.length > limit ? text.slice(0, limit) : text;
+}
+
 function normalizeContext(raw = {}, fallbackName = "Active app") {
+  const role = capText(raw.role, 120);
+  const subrole = capText(raw.subrole, 120);
   return {
-    appName: String(raw.appName || raw.name || fallbackName),
-    bundleId: String(raw.bundleId || ""),
-    windowTitle: String(raw.windowTitle || ""),
-    role: String(raw.role || ""),
-    subrole: String(raw.subrole || ""),
-    selectedText: String(raw.selectedText || ""),
+    appName: capText(raw.appName || raw.name || fallbackName, 200),
+    bundleId: capText(raw.bundleId, 200),
+    windowTitle: capText(raw.windowTitle, 500),
+    role,
+    subrole,
+    selectedText: isSecureField(role, subrole) ? "" : capText(raw.selectedText, 2000),
     trusted: Boolean(raw.trusted),
     source: String(raw.source || "unknown"),
   };
@@ -50,4 +62,5 @@ module.exports = {
   mapContextToProfile,
   summarizeContext,
   normalizeContext,
+  isSecureField,
 };

@@ -19,19 +19,22 @@ function parseAccelerator(accelerator) {
   return { modifiers, key, accelerator: String(accelerator || "") };
 }
 
-function pttAction({ phase, listening, session }) {
-  if (session === "starting" || session === "stopping") return "ignore";
-  if (phase === "down") return listening ? "ignore" : "start";
-  if (phase === "up") return listening || session === "listening" ? "stop" : "ignore";
-  return "ignore";
-}
+const { pttAction } = require("./ptt-session");
 
 function shouldUseNativePtt({ platform, helperReady }) {
   return platform === "darwin" && Boolean(helperReady);
+}
+
+function hotkeysChanged(previous = {}, next = {}) {
+  return (
+    String(previous.toggleHotkey || "") !== String(next.toggleHotkey || "") ||
+    String(previous.pttHotkey || "") !== String(next.pttHotkey || "")
+  );
 }
 
 module.exports = {
   parseAccelerator,
   pttAction,
   shouldUseNativePtt,
+  hotkeysChanged,
 };

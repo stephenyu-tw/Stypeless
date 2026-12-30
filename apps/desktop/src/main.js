@@ -7,8 +7,9 @@ const { transcribeWithRouting } = require("./asr-routing");
 const { mapContextToProfile, normalizeContext, summarizeContext } = require("./app-profile");
 const { clampLlmTimeoutMs, polishWithFallback } = require("./llm-timeout");
 const { createMacHelperClient, osascriptFrontApp, osascriptPaste } = require("./mac-helper");
-const { shouldUseNativePtt } = require("./hotkeys");
-const { buildTrayMenuTemplate, loginItemSettings, normalizeDictationStatus, readLaunchAtLogin } = require("./tray-menu");
+const { shouldUseNativePtt, hotkeysChanged } = require("./hotkeys");
+const { shouldFallbackToOsascript, pasteFailureNotice } = require("./paste-policy");
+const { buildTrayMenuTemplate, loginItemSettings, normalizeDictationStatus } = require("./tray-menu");
 
 const DEFAULTS = {
   studioUrl: process.env.STYLELESS_STUDIO_URL || process.env.VOXFORGE_STUDIO_URL || "http://127.0.0.1:3000",
@@ -59,6 +60,8 @@ let asrStartPromise = null;
 let pasteQueue = Promise.resolve();
 let dictationStatus = "idle";
 let pttFallbackArmed = false;
+let pttActive = false;
+let helperListenersBound = false;
 const clipboardRestore = createClipboardRestoreController();
 const macHelper = createMacHelperClient();
 let warmupSnapshot = {
@@ -152,12 +155,13 @@ function applyLoginItemSettings(openAtLogin = config.launchAtLogin) {
 }
 
 function saveConfig(patch = {}) {
+  const previous = { toggleHotkey: config.toggleHotkey, pttHotkey: config.pttHotkey };
   config = { ...config, ...sanitizePatch(patch) };
   persistConfig();
   applyLoginItemSettings(config.launchAtLogin);
   hud?.webContents.send("config-updated", publicConfig());
   settingsWin?.webContents.send("config-updated", publicConfig());
-  registerHotkeys();
+  if (hotkeysChanged(previous, config)) registerHotkeys();
   refreshTray();
   return publicConfig();
 }
@@ -431,7 +435,9 @@ function trayIcon() {
   const iconPath = path.join(__dirname, "..", "build", "icon.png");
   const image = nativeImage.createFromPath(iconPath);
   if (image.isEmpty()) return nativeImage.createEmpty();
-  return image.resize({ width: 18, height: 18 });
+  const resized = image.resize({ width: 18, height: 18 });
+  if (process.platform === "darwin") resized.setTemplateImage(true);
+  return resized;
 }
 
 function refreshTray() {
@@ -456,12 +462,18 @@ function createTray() {
     refreshTray();
     return tray;
   }
-  tray = new Tray(trayIcon());
-  tray.on("click", () => {
-    hud?.showInactive();
-  });
-  refreshTray();
-  return tray;
+  try {
+    tray = new Tray(trayIcon());
+    tray.on("click", () => {
+      hud?.showInactive();
+    });
+    refreshTray();
+    return tray;
+  } catch (error) {
+    console.error("tray unavailable", error);
+    tray = null;
+    return null;
+  }
 }
 
 async function pasteClipboard() {
@@ -474,6 +486,9 @@ async function pasteClipboard() {
     if (macHelper.isReady()) {
       const native = await macHelper.request("paste", {}, 800);
       if (native?.ok) return { ok: true, via: "native" };
+      if (!shouldFallbackToOsascript({ helperReady: true, native })) {
+        return pasteFailureNotice(native);
+      }
     }
     return osascriptPaste();
   }
@@ -492,6 +507,7 @@ async function pasteClipboard() {
 }
 
 function emitPtt(phase) {
+  pttActive = phase === "down";
   if (phase === "down") hud?.webContents.send("ptt-down");
   else hud?.webContents.send("ptt-up");
   hud?.showInactive();
@@ -507,8 +523,11 @@ function registerHotkeys() {
 
   const nativePtt = shouldUseNativePtt({ platform: process.platform, helperReady: macHelper.isReady() });
   if (nativePtt) {
-    macHelper.request("watchPtt", { hotkey: config.pttHotkey || DEFAULTS.pttHotkey }, 1500).then((result) => {
-      if (!result?.ok) registerFallbackPtt();
+    macHelper.request("watchPtt", { hotkey: config.pttHotkey || DEFAULTS.pttHotkey }, 1500).then(async (result) => {
+      if (!result?.ok) {
+        await macHelper.request("unwatchPtt", {}, 800);
+        registerFallbackPtt();
+      }
     });
     return;
   }
@@ -543,19 +562,38 @@ function assertTrustedSender(event) {
   }
 }
 
-async function startNativeHelper() {
-  if (process.platform !== "darwin") return { ok: false, error: "not_darwin" };
-  const started = await macHelper.start();
-  if (!started.ok) return started;
+function bindHelperListeners() {
+  if (helperListenersBound) return;
+  helperListenersBound = true;
   macHelper.on("ptt-down", () => emitPtt("down"));
   macHelper.on("ptt-up", () => {
     pttFallbackArmed = false;
     emitPtt("up");
   });
   macHelper.on("exit", () => {
+    if (pttActive) emitPtt("up");
     registerHotkeys();
   });
+  macHelper.on("restarted", () => {
+    registerHotkeys();
+  });
+}
+
+async function startNativeHelper() {
+  if (process.platform !== "darwin") return { ok: false, error: "not_darwin" };
+  bindHelperListeners();
+  const started = await macHelper.start();
+  if (!started.ok) return started;
   return started;
+}
+
+async function refreshNativePttIfTrusted() {
+  if (process.platform !== "darwin") return;
+  if (!systemPreferences.isTrustedAccessibilityClient(false)) return;
+  if (!macHelper.isReady()) {
+    await startNativeHelper();
+  }
+  if (macHelper.isReady()) registerHotkeys();
 }
 
 async function readActiveContext() {
@@ -625,7 +663,7 @@ async function transcribeWhisper(payload, bytes) {
 
 app.whenReady().then(async () => {
   loadConfig();
-  applyLoginItemSettings(config.launchAtLogin || readLaunchAtLogin(app.getLoginItemSettings()));
+  applyLoginItemSettings(Boolean(config.launchAtLogin));
   grantMediaPermissions();
   if (process.platform === "darwin") {
     systemPreferences.askForMediaAccess("microphone").catch(() => undefined);
@@ -672,13 +710,12 @@ ipcMain.handle("commit-text", async (event, text) => {
         hint: "Copied to clipboard — press Cmd+V to paste",
       };
     }
-    const restoreDelay = pasted.via === "native" ? 280 : 700;
     clipboardRestore.schedule(generation, () => {
       if (clipboard.readText() === next) {
         if (previousHtml) clipboard.write({ text: previousText, html: previousHtml });
         else clipboard.writeText(previousText);
       }
-    }, restoreDelay);
+    }, 700);
     return { ...pasted, pasteMs: Date.now() - started };
   });
   pasteQueue = run.catch(() => undefined);
@@ -877,6 +914,10 @@ app.on("will-quit", () => {
 app.on("activate", () => {
   if (!hud) createHud();
   createSettings();
+  refreshNativePttIfTrusted().catch(() => undefined);
+});
+app.on("browser-window-focus", () => {
+  refreshNativePttIfTrusted().catch(() => undefined);
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();

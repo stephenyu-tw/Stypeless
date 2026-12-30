@@ -69,6 +69,7 @@ export async function POST(request: Request) {
     if (!llmLimited) {
       const timeoutMs = Math.min(8000, Math.max(1500, Number(body.llmTimeoutMs ?? 3000) || 3000));
       const rulesText = polished;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       const llm = await Promise.race([
         maybeLlmPolish(polished, {
           ...options,
@@ -78,9 +79,11 @@ export async function POST(request: Request) {
           timeoutMs,
         }),
         new Promise<{ text: string; used: boolean; provider?: string; mode?: InferenceMode }>((resolve) => {
-          setTimeout(() => resolve({ text: rulesText, used: false, provider: "rules", mode: "rules" }), timeoutMs);
+          timeoutHandle = setTimeout(() => resolve({ text: rulesText, used: false, provider: "rules", mode: "rules" }), timeoutMs);
         }),
-      ]);
+      ]).finally(() => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      });
       llmMs = Date.now() - llmStarted;
       polished = llm.text;
       llmUsed = llm.used;

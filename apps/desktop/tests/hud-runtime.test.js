@@ -25,7 +25,9 @@ describe("HUD incremental capture helpers", () => {
     const hud = readFileSync(resolve(root, "src/hud.html"), "utf8");
     assert.match(hud, /const endIdx = pcmChunks\.length/);
     assert.match(hud, /pcmChunks\.slice\(sentChunks, endIdx\)/);
-    assert.match(hud, /if \(incremental && result\?\.ok\) sentChunks = endIdx/);
+    assert.match(hud, /chunkCursor\.commit\(generation, endIdx/);
+    assert.match(hud, /flush-complete/);
+    assert.match(hud, /waitForFlush/);
     assert.match(hud, /if \(!slice\.length\) return \{ text: "", latencyMs: 0, ok: true, status: 200 \}/);
     assert.doesNotMatch(hud, /if \(!slice\.length\) return \{ text: lastPartial/);
     assert.doesNotMatch(hud, /await progressivePromise/);
@@ -106,6 +108,10 @@ describe("desktop fallback wiring", () => {
     assert.match(main, /transcribeWithRouting/);
     assert.match(main, /setLoginItemSettings/);
     assert.match(main, /watchPtt/);
+    assert.match(main, /unwatchPtt/);
+    assert.match(main, /shouldFallbackToOsascript/);
+    assert.match(main, /}, 700\);/);
+    assert.doesNotMatch(main, /via === "native" \? 280/);
     const settings = readFileSync(resolve(root, "src/settings.html"), "utf8");
     assert.match(settings, /Open Local Setup Guide/);
     assert.match(settings, /openSetupDocs/);

@@ -14,10 +14,9 @@ async function withTimeout(promise, timeoutMs, onTimeout) {
     timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
   });
   try {
-    const result = await Promise.race([
-      Promise.resolve(promise).then((value) => ({ timedOut: false, value })),
-      timeout,
-    ]);
+    const settled = Promise.resolve(promise).then((value) => ({ timedOut: false, value }));
+    settled.catch(() => undefined);
+    const result = await Promise.race([settled, timeout]);
     if (result.timedOut) return typeof onTimeout === "function" ? onTimeout() : { timedOut: true };
     return result.value;
   } finally {

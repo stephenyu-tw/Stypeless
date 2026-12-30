@@ -6,7 +6,11 @@ import Foundation
 /// Clean-room resident helper for Stypeless. Speaks newline-delimited JSON on stdin/stdout.
 /// Commands: ping, paste, context, watchPtt, unwatchPtt, checkAccessibility, quit.
 
-private let helperVersion = "1.0.0"
+private let helperVersion = "1.0.1"
+private let maxStdinLineBytes = 65_536
+private let maxTitleChars = 500
+private let maxSelectedChars = 2_000
+private let axTimeoutSeconds: Float = 0.2
 
 private struct HotkeySpec {
   var command = false
@@ -55,6 +59,17 @@ private func emit(_ event: String, extra: [String: Any] = [:]) {
 private func axTrusted(prompt: Bool) -> Bool {
   let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt] as CFDictionary
   return AXIsProcessTrustedWithOptions(options)
+}
+
+private func cap(_ text: String, _ limit: Int) -> String {
+  if text.count <= limit { return text }
+  return String(text.prefix(limit))
+}
+
+private func asElement(_ value: AnyObject?) -> AXUIElement? {
+  guard let value else { return nil }
+  guard CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+  return unsafeBitCast(value, to: AXUIElement.self)
 }
 
 private func keyCode(for raw: String) -> CGKeyCode? {
@@ -111,6 +126,21 @@ private func modifiersStillHeld(_ flags: CGEventFlags, spec: HotkeySpec) -> Bool
   return true
 }
 
+private func comboStillHeld() -> Bool {
+  let spec = state.hotkey
+  let keyHeld = CGEventSource.keyState(.combinedSessionState, key: spec.keyCode)
+  let flags = CGEventSource.flagsState(.combinedSessionState)
+  return keyHeld && modifiersStillHeld(flags, spec: spec)
+}
+
+private func releaseHeldComboIfNeeded() {
+  guard state.comboHeld else { return }
+  if comboStillHeld() { return }
+  state.comboHeld = false
+  state.keyDown = false
+  emit("ptt-up")
+}
+
 private func postPaste() -> Bool {
   guard axTrusted(prompt: false) else { return false }
   let source = CGEventSource(stateID: .hidSystemState)
@@ -131,12 +161,17 @@ private func axString(_ element: AXUIElement, _ attribute: String) -> String {
   return ""
 }
 
+private func isSecureField(role: String, subrole: String) -> Bool {
+  let haystack = "\(role) \(subrole)".lowercased()
+  return haystack.contains("secure") || haystack.contains("password")
+}
+
 private func focusedContext() -> [String: Any] {
   let trusted = axTrusted(prompt: false)
   let app = NSWorkspace.shared.frontmostApplication
   var payload: [String: Any] = [
-    "appName": app?.localizedName ?? "",
-    "bundleId": app?.bundleIdentifier ?? "",
+    "appName": cap(app?.localizedName ?? "", 200),
+    "bundleId": cap(app?.bundleIdentifier ?? "", 200),
     "windowTitle": "",
     "role": "",
     "subrole": "",
@@ -147,20 +182,26 @@ private func focusedContext() -> [String: Any] {
   guard trusted, let pid = app?.processIdentifier else { return payload }
 
   let appElement = AXUIElementCreateApplication(pid)
+  AXUIElementSetMessagingTimeout(appElement, axTimeoutSeconds)
   var focusedWindow: AnyObject?
   if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &focusedWindow) == .success,
-     let window = focusedWindow {
-    payload["windowTitle"] = axString(window as! AXUIElement, kAXTitleAttribute as String)
+     let window = asElement(focusedWindow) {
+    AXUIElementSetMessagingTimeout(window, axTimeoutSeconds)
+    payload["windowTitle"] = cap(axString(window, kAXTitleAttribute as String), maxTitleChars)
   }
 
   var focused: AnyObject?
   if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-     let element = focused {
-    let ax = element as! AXUIElement
-    payload["role"] = axString(ax, kAXRoleAttribute as String)
-    payload["subrole"] = axString(ax, kAXSubroleAttribute as String)
-    let selected = axString(ax, kAXSelectedTextAttribute as String)
-    if !selected.isEmpty { payload["selectedText"] = selected }
+     let element = asElement(focused) {
+    AXUIElementSetMessagingTimeout(element, axTimeoutSeconds)
+    let role = axString(element, kAXRoleAttribute as String)
+    let subrole = axString(element, kAXSubroleAttribute as String)
+    payload["role"] = cap(role, 120)
+    payload["subrole"] = cap(subrole, 120)
+    if !isSecureField(role: role, subrole: subrole) {
+      let selected = axString(element, kAXSelectedTextAttribute as String)
+      if !selected.isEmpty { payload["selectedText"] = cap(selected, maxSelectedChars) }
+    }
   }
   return payload
 }
@@ -168,6 +209,7 @@ private func focusedContext() -> [String: Any] {
 private func handleTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
   if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
     if let tap = state.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+    releaseHeldComboIfNeeded()
     return Unmanaged.passUnretained(event)
   }
   guard state.watching else { return Unmanaged.passUnretained(event) }
@@ -202,6 +244,7 @@ private func handleTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent
 }
 
 private func stopWatching() {
+  let wasHeld = state.comboHeld
   state.watching = false
   state.comboHeld = false
   state.keyDown = false
@@ -213,6 +256,7 @@ private func stopWatching() {
   }
   state.eventTap = nil
   state.runLoopSource = nil
+  if wasHeld { emit("ptt-up") }
 }
 
 private func startWatching(accelerator: String) -> Bool {
@@ -257,7 +301,10 @@ private func handleCommand(_ object: [String: Any]) {
       reply(id: id, ok: false, extra: ["error": axTrusted(prompt: false) ? "paste_failed" : "accessibility_denied"])
     }
   case "context":
-    reply(id: id, ok: true, extra: ["context": focusedContext()])
+    DispatchQueue.global(qos: .userInitiated).async {
+      let context = focusedContext()
+      reply(id: id, ok: true, extra: ["context": context])
+    }
   case "watchPtt":
     let hotkey = String(describing: object["hotkey"] ?? "Alt+Space")
     if startWatching(accelerator: hotkey) {
@@ -286,6 +333,10 @@ private func serve() {
   writeJSON(["event": "ready", "version": helperVersion, "trusted": axTrusted(prompt: false)])
   DispatchQueue.global(qos: .userInitiated).async {
     while let line = readLine(strippingNewline: true) {
+      if line.utf8.count > maxStdinLineBytes {
+        reply(id: nil, ok: false, extra: ["error": "line_too_long"])
+        continue
+      }
       let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
       if trimmed.isEmpty { continue }
       guard let data = trimmed.data(using: .utf8),

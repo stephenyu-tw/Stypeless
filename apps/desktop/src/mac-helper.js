@@ -14,11 +14,21 @@ function resolveHelperPath() {
   return helperCandidates().find((candidate) => candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile());
 }
 
-function createMacHelperClient({ spawnFn = spawn, platform = process.platform } = {}) {
+function createMacHelperClient({
+  spawnFn = spawn,
+  platform = process.platform,
+  startTimeoutMs = 2500,
+  autoRestart = true,
+  maxRestartDelayMs = 8000,
+  binaryPath,
+} = {}) {
   let child = null;
   let nextId = 1;
   let ready = false;
   let starting = null;
+  let stopping = false;
+  let restartAttempt = 0;
+  let restartTimer = null;
   const pending = new Map();
   const listeners = new Map();
 
@@ -44,8 +54,12 @@ function createMacHelperClient({ spawnFn = spawn, platform = process.platform } 
     };
   }
 
+  function helperBinary() {
+    return binaryPath || resolveHelperPath();
+  }
+
   function available() {
-    return platform === "darwin" && Boolean(resolveHelperPath());
+    return platform === "darwin" && Boolean(helperBinary());
   }
 
   function isReady() {
@@ -64,8 +78,10 @@ function createMacHelperClient({ spawnFn = spawn, platform = process.platform } 
     } catch {
       return;
     }
+    if (!message || typeof message !== "object") return;
     if (message.event === "ready") {
       ready = true;
+      restartAttempt = 0;
       emit("ready", message);
       return;
     }
@@ -80,20 +96,70 @@ function createMacHelperClient({ spawnFn = spawn, platform = process.platform } 
     }
   }
 
+  function killChild(target) {
+    if (!target) return;
+    try {
+      target.kill();
+    } catch {
+      // already exited
+    }
+  }
+
+  function scheduleRestart() {
+    if (!autoRestart || stopping || restartTimer) return;
+    const delay = Math.min(maxRestartDelayMs, 250 * 2 ** restartAttempt);
+    restartAttempt += 1;
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      start()
+        .then((result) => {
+          if (result?.ok) emit("restarted", result);
+        })
+        .catch(() => undefined);
+    }, delay);
+  }
+
+  function attachChild(nextChild) {
+    const current = nextChild;
+    child = current;
+    ready = false;
+    const rl = readline.createInterface({ input: current.stdout });
+    rl.on("line", handleLine);
+    current.stdin?.on("error", () => {
+      if (child !== current) return;
+      rejectAll(new Error("helper_exited"));
+    });
+    current.on("exit", () => {
+      if (child !== current) return;
+      ready = false;
+      child = null;
+      rejectAll(new Error("helper_exited"));
+      emit("exit");
+      scheduleRestart();
+    });
+    current.on("error", (error) => {
+      if (child !== current) return;
+      ready = false;
+      emit("error", error);
+    });
+    return current;
+  }
+
   async function start() {
     if (platform !== "darwin") return { ok: false, error: "not_darwin" };
     if (child && ready) return { ok: true, reused: true };
     if (starting) return starting;
-    const binary = resolveHelperPath();
+    const binary = helperBinary();
     if (!binary) return { ok: false, error: "helper_missing" };
+    stopping = false;
     starting = new Promise((resolve) => {
-      child = spawnFn(binary, ["serve"], { stdio: ["pipe", "pipe", "pipe"] });
-      ready = false;
-      const rl = readline.createInterface({ input: child.stdout });
-      rl.on("line", handleLine);
+      const spawned = attachChild(spawnFn(binary, ["serve"], { stdio: ["pipe", "pipe", "pipe"] }));
       const timer = setTimeout(() => {
-        if (!ready) resolve({ ok: false, error: "helper_start_timeout" });
-      }, 2500);
+        if (child === spawned && !ready) {
+          killChild(spawned);
+          resolve({ ok: false, error: "helper_start_timeout" });
+        }
+      }, startTimeoutMs);
       const onReady = () => {
         clearTimeout(timer);
         resolve({ ok: true });
@@ -102,14 +168,9 @@ function createMacHelperClient({ spawnFn = spawn, platform = process.platform } 
         off();
         onReady();
       });
-      child.on("exit", () => {
-        ready = false;
-        child = null;
-        rejectAll(new Error("helper_exited"));
-        emit("exit");
-      });
-      child.on("error", (error) => {
-        ready = false;
+      spawned.on("error", (error) => {
+        if (child !== spawned) return;
+        clearTimeout(timer);
         resolve({ ok: false, error: error.message });
       });
     }).finally(() => {
@@ -119,11 +180,12 @@ function createMacHelperClient({ spawnFn = spawn, platform = process.platform } 
   }
 
   function request(cmd, extra = {}, timeoutMs = 1500) {
-    if (!child || !child.stdin.writable) {
+    if (!child || !child.stdin || !child.stdin.writable) {
       return Promise.resolve({ ok: false, error: "helper_unavailable" });
     }
     const id = nextId;
     nextId += 1;
+    const target = child;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pending.delete(id);
@@ -136,27 +198,37 @@ function createMacHelperClient({ spawnFn = spawn, platform = process.platform } 
         },
         reject: (error) => {
           clearTimeout(timer);
-          resolve({ ok: false, error: error.message });
+          resolve({ ok: false, error: error.message || "helper_exited" });
         },
       });
-      child.stdin.write(`${JSON.stringify({ id, cmd, ...extra })}\n`);
+      try {
+        target.stdin.write(`${JSON.stringify({ id, cmd, ...extra })}\n`);
+      } catch {
+        clearTimeout(timer);
+        pending.delete(id);
+        resolve({ ok: false, error: "helper_exited" });
+      }
     });
   }
 
   async function stop() {
+    stopping = true;
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
     if (!child) return;
+    const current = child;
     try {
       await request("quit", {}, 400);
     } catch {
       // helper may already be gone
     }
-    try {
-      child.kill();
-    } catch {
-      // already exited
+    killChild(current);
+    if (child === current) {
+      child = null;
+      ready = false;
     }
-    child = null;
-    ready = false;
   }
 
   return {

@@ -164,6 +164,10 @@ jobs:
             exit 1
           fi
           "$helper" ping
+          lipo -archs "$helper" | tee /tmp/helper-archs.txt
+          grep -q arm64 /tmp/helper-archs.txt
+          grep -q x86_64 /tmp/helper-archs.txt
+          file "$helper"
       - name: Verify packaged core fallback
         shell: bash
         run: |

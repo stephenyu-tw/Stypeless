@@ -100,6 +100,8 @@ ollama pull qwen3:8b
         </label>
         <label>Toggle hotkey <input id="toggleHotkey" /></label>
         <label>Push-to-talk hotkey <input id="pttHotkey" /></label>
+        <label>LLM polish timeout (ms) <input id="llmTimeoutMs" type="number" min="1500" max="8000" step="100" /></label>
+        <label><input id="launchAtLogin" type="checkbox" /> Launch at Login</label>
         <button id="save">Save and finish onboarding</button>
       </section>
     </main>
@@ -124,6 +126,8 @@ ollama pull qwen3:8b
         $("profile").value = config.profile;
         $("toggleHotkey").value = config.toggleHotkey;
         $("pttHotkey").value = config.pttHotkey;
+        $("llmTimeoutMs").value = config.llmTimeoutMs || 3000;
+        $("launchAtLogin").checked = Boolean(config.launchAtLogin);
         const health = await window.stypeless.getHealth();
         $("asr").textContent = health.asr.status + (health.asr.latencyMs != null ? ` (${health.asr.latencyMs} ms)` : "");
         $("asr").className = health.asr.status === "healthy" ? "ok" : "bad";
@@ -159,6 +163,8 @@ ollama pull qwen3:8b
           profile: $("profile").value,
           toggleHotkey: $("toggleHotkey").value,
           pttHotkey: $("pttHotkey").value,
+          llmTimeoutMs: Number($("llmTimeoutMs").value || 3000),
+          launchAtLogin: $("launchAtLogin").checked,
           mode: $("cloud").classList.contains("active") ? "cloud-turbo" : "local-free",
           onboarded: true,
         };

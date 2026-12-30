@@ -29,6 +29,12 @@ if (!pkg.scripts?.prepack?.includes("bundle-core") || !pkg.scripts?.predist?.inc
 if (!JSON.stringify(build.extraResources ?? []).includes("packages/core/dist")) {
   errors.push("extraResources must copy packages/core/dist for offline desktop fallback");
 }
+if (!JSON.stringify(build.extraResources ?? []).includes("native/macos/dist")) {
+  errors.push("extraResources must copy the macOS native helper dist directory");
+}
+if (!pkg.scripts?.prepack?.includes("build-mac-helper") || !pkg.scripts?.predist?.includes("build-mac-helper")) {
+  errors.push("desktop pack/dist must compile the macOS helper when possible");
+}
 if (build.afterSign !== "scripts/notarize.js") errors.push("afterSign must run the notarize hook");
 if (build.afterAllArtifactBuild !== "scripts/after-all-artifact-build.js") {
   errors.push("afterAllArtifactBuild must notarize and staple the DMG");

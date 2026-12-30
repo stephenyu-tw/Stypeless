@@ -46,6 +46,10 @@
       <div class="muted" id="app">Detecting app…</div>
     </div>
     <script src="hud-helpers.js"></script>
+    <script src="pcm-audio.js"></script>
+    <script src="dictation-session.js"></script>
+    <script src="capture-session.js"></script>
+    <script src="ptt-session.js"></script>
     <script>
       const status = document.getElementById("status");
       const appLabel = document.getElementById("app");
@@ -58,10 +62,18 @@
       const ctx = canvas.getContext("2d");
       let listening = false;
       let session = "idle";
+      let pttHeld = false;
       let config = {};
       let media;
       let audioCtx;
       let worklet;
+      let sourceNode;
+      let silentGain;
+      let captureReady = false;
+      let captureDirty = false;
+      let idleTimer;
+      let flushWaiter;
+      const captureSink = window.StypelessCapture.createCaptureSink();
       let pcmChunks = [];
       let sentChunks = 0;
       let progressiveTimer;
@@ -70,59 +82,20 @@
       let progressivePromise = Promise.resolve();
       let lastAsrStatus = 0;
       let lastAsrError = "";
+      let activeProfile = "slack";
+      const sessionGate = window.StypelessSession.createSessionGate();
+      const chunkCursor = window.StypelessCapture.createChunkCursor(sessionGate);
       const LANG = { auto: "AUTO", "zh-TW": "ZH", en: "EN", ja: "JA", vi: "VI" };
       const joinTranscriptSegments = window.StypelessHud.joinTranscriptSegments;
+      const prepareAsrChunks = window.StypelessPcm.prepareAsrChunks;
+      const planFinalFlush = window.StypelessSession.planFinalFlush;
+      const joinFinalTranscript = window.StypelessSession.joinFinalTranscript;
+      const waitForFlush = window.StypelessCapture.waitForFlush;
+      const pttAction = window.StypelessPtt.pttAction;
+      const IDLE_MIC_MS = 90000;
 
-      function downsampleTo16k(input, inputRate) {
-        if (inputRate === 16000) return input;
-        const ratio = inputRate / 16000;
-        const length = Math.max(1, Math.floor(input.length / ratio));
-        const output = new Float32Array(length);
-        for (let i = 0; i < length; i += 1) {
-          const start = Math.floor(i * ratio);
-          const end = Math.min(input.length, Math.floor((i + 1) * ratio));
-          let sum = 0;
-          let count = 0;
-          for (let j = start; j < end; j += 1) {
-            sum += input[j] || 0;
-            count += 1;
-          }
-          output[i] = count ? sum / count : input[start] || 0;
-        }
-        return output;
-      }
-
-      function encodeWav(chunks, inputRate) {
-        const merged = new Float32Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
-        let offset = 0;
-        for (const chunk of chunks) {
-          merged.set(chunk, offset);
-          offset += chunk.length;
-        }
-        const samples = downsampleTo16k(merged, inputRate);
-        const buffer = new ArrayBuffer(44 + samples.length * 2);
-        const view = new DataView(buffer);
-        const write = (at, text) => { for (let i = 0; i < text.length; i += 1) view.setUint8(at + i, text.charCodeAt(i)); };
-        write(0, "RIFF");
-        view.setUint32(4, 36 + samples.length * 2, true);
-        write(8, "WAVE");
-        write(12, "fmt ");
-        view.setUint32(16, 16, true);
-        view.setUint16(20, 1, true);
-        view.setUint16(22, 1, true);
-        view.setUint32(24, 16000, true);
-        view.setUint32(28, 32000, true);
-        view.setUint16(32, 2, true);
-        view.setUint16(34, 16, true);
-        write(36, "data");
-        view.setUint32(40, samples.length * 2, true);
-        let at = 44;
-        for (let i = 0; i < samples.length; i += 1) {
-          const clipped = Math.max(-1, Math.min(1, samples[i] || 0));
-          view.setInt16(at, clipped < 0 ? clipped * 0x8000 : clipped * 0x7fff, true);
-          at += 2;
-        }
-        return new Uint8Array(buffer);
+      function reportStatus(next) {
+        window.stypeless.reportStatus?.(next);
       }
 
       function drawIdle() {
@@ -142,7 +115,7 @@
       function applyConfig(next) {
         config = next || config;
         langBadge.textContent = LANG[config.sourceLang] || "ZH";
-        toneBadge.textContent = config.profile || "slack";
+        toneBadge.textContent = activeProfile || config.profile || "slack";
         modeBadge.textContent = config.mode === "cloud-turbo" ? "Cloud Turbo" : "Local Free";
         applyWarmup(config.warmup);
       }
@@ -154,14 +127,22 @@
         warmBadge.className = "badge " + (warm ? "warm" : "cold");
       }
 
-      async function transcribePcm(incremental) {
+      async function transcribePcm(incremental, sliceOverride, trimTrailing, generation) {
         if (!pcmChunks.length || !audioCtx) return { text: "", latencyMs: 0, ok: false, status: lastAsrStatus };
         const endIdx = pcmChunks.length;
-        const slice = incremental ? pcmChunks.slice(sentChunks, endIdx) : pcmChunks.slice(0, endIdx);
+        const slice = sliceOverride || (incremental ? pcmChunks.slice(sentChunks, endIdx) : pcmChunks.slice(0, endIdx));
         if (!slice.length) return { text: "", latencyMs: 0, ok: true, status: 200 };
-        const wav = encodeWav(slice, audioCtx.sampleRate);
+        const prepared = prepareAsrChunks(slice, audioCtx.sampleRate, {
+          leading: true,
+          trailing: trimTrailing == null ? !incremental : Boolean(trimTrailing),
+          padMs: 120,
+        });
+        if (prepared.silent) {
+          if (incremental) sentChunks = chunkCursor.commit(generation, endIdx, sessionGate.isCurrent(generation));
+          return { text: "", latencyMs: 0, ok: true, status: 200, silent: true };
+        }
         const result = await window.stypeless.transcribe({
-          buffer: wav,
+          buffer: prepared.wav,
           mimeType: "audio/wav",
           filename: "speech.wav",
           language: config.sourceLang || "auto",
@@ -169,7 +150,7 @@
         });
         lastAsrStatus = result?.status || 0;
         lastAsrError = result?.data?.error || result?.data?.detail || "";
-        if (incremental && result?.ok) sentChunks = endIdx;
+        if (incremental && result?.ok) sentChunks = chunkCursor.commit(generation, endIdx, sessionGate.isCurrent(generation));
         return {
           text: result?.data?.text || "",
           latencyMs: result?.data?.latencyMs || 0,
@@ -185,12 +166,13 @@
           text,
           sourceLang: config.sourceLang || "auto",
           targetLang: config.translate ? config.targetLang : undefined,
-          profile: config.profile || "slack",
+          profile: activeProfile || config.profile || "slack",
           translate: Boolean(config.translate),
           mode: config.mode || "local-free",
           useLlm: true,
           asrModel: config.asrModel,
           llmModel: config.llmModel,
+          llmTimeoutMs: config.llmTimeoutMs || 3000,
           asrMs: telemetry.asrMs,
           audioFinalizeMs: telemetry.audioFinalizeMs,
         });
@@ -202,10 +184,12 @@
 
       async function progressiveTick() {
         if (!listening || !pcmChunks.length || progressiveBusy) return;
+        const generation = sessionGate.current();
         progressiveBusy = true;
         progressivePromise = (async () => {
           try {
-            const partial = await transcribePcm(true);
+            const partial = await transcribePcm(true, undefined, undefined, generation);
+            if (!sessionGate.isCurrent(generation) || !listening) return;
             if (partial.text) {
               lastPartial = joinTranscriptSegments(lastPartial, partial.text);
               status.textContent = lastPartial.slice(0, 48);
@@ -213,94 +197,187 @@
           } catch {
             // keep recording even if a partial chunk fails
           } finally {
-            progressiveBusy = false;
+            if (sessionGate.isCurrent(generation)) progressiveBusy = false;
           }
         })();
-        await progressivePromise;
       }
 
-      async function releaseCapture() {
+      async function teardownCapture() {
         try {
           worklet?.disconnect();
+        } catch {
+          // already disconnected
+        }
+        try {
+          sourceNode?.disconnect();
         } catch {
           // already disconnected
         }
         media?.getTracks().forEach((track) => track.stop());
         media = undefined;
         worklet = undefined;
+        sourceNode = undefined;
+        silentGain = undefined;
+        captureReady = false;
         if (audioCtx) {
           await audioCtx.close().catch(() => undefined);
           audioCtx = undefined;
         }
       }
 
-      async function startListening() {
-        const detect = window.stypeless.detectActiveApp().then((name) => {
-          appLabel.textContent = name;
+      function tracksLive() {
+        return Boolean(media && media.getTracks().some((track) => track.readyState === "live"));
+      }
+
+      function armIdleMic() {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          if (listening) return;
+          media?.getTracks().forEach((track) => {
+            track.enabled = false;
+          });
+          audioCtx?.suspend?.().catch(() => undefined);
+        }, IDLE_MIC_MS);
+      }
+
+      async function wakeMic() {
+        media?.getTracks().forEach((track) => {
+          track.enabled = true;
         });
+        if (audioCtx?.state === "suspended") await audioCtx.resume();
+        clearTimeout(idleTimer);
+      }
+
+      async function prewarmCapture() {
+        if (captureReady && media && audioCtx && worklet && tracksLive() && !captureDirty) {
+          await wakeMic();
+          return true;
+        }
+        await teardownCapture();
+        media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+        audioCtx = new AudioContext({ sampleRate: 16000 });
+        await audioCtx.resume();
+        await audioCtx.audioWorklet.addModule("pcm-worklet.js");
+        sourceNode = audioCtx.createMediaStreamSource(media);
+        worklet = new AudioWorkletNode(audioCtx, "pcm-capture");
+        silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        worklet.port.postMessage({ cmd: "config", batchSize: 2048 });
+        worklet.port.onmessage = (event) => {
+          const payload = event.data;
+          if (payload && payload.type === "flush-complete") {
+            flushWaiter?.();
+            return;
+          }
+          const chunk = payload instanceof Float32Array ? payload : new Float32Array(payload);
+          if (captureSink.accept(chunk)) pcmChunks = captureSink.snapshot();
+        };
+        sourceNode.connect(worklet);
+        worklet.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
+        media.getTracks().forEach((track) => {
+          track.enabled = true;
+          track.addEventListener("ended", () => {
+            captureReady = false;
+            captureDirty = true;
+          });
+        });
+        captureReady = true;
+        captureDirty = false;
+        armIdleMic();
+        return true;
+      }
+
+      async function applyActiveContext() {
         try {
-          media = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-          audioCtx = new AudioContext();
-          await audioCtx.resume();
-          await audioCtx.audioWorklet.addModule("pcm-worklet.js");
-          const source = audioCtx.createMediaStreamSource(media);
-          worklet = new AudioWorkletNode(audioCtx, "pcm-capture");
-          const silent = audioCtx.createGain();
-          silent.gain.value = 0;
+          const context = await window.stypeless.detectActiveApp();
+          const mapped = await window.stypeless.mapActiveProfile(context);
+          activeProfile = mapped?.profile || config.profile || "slack";
+          toneBadge.textContent = activeProfile;
+          appLabel.textContent = mapped?.label || context?.appName || context || "Active app";
+        } catch {
+          appLabel.textContent = "Active app";
+        }
+      }
+
+      async function startListening() {
+        const detect = applyActiveContext();
+        try {
+          await prewarmCapture();
+          await wakeMic();
+          captureSink.start();
           pcmChunks = [];
           sentChunks = 0;
+          chunkCursor.reset();
           lastPartial = "";
           lastAsrStatus = 0;
           lastAsrError = "";
-          worklet.port.onmessage = (event) => {
-            pcmChunks.push(new Float32Array(event.data));
-          };
-          source.connect(worklet);
-          worklet.connect(silent);
-          silent.connect(audioCtx.destination);
+          progressiveBusy = false;
+          sessionGate.next();
+          worklet.port.postMessage({ cmd: "start" });
           progressiveTimer = setInterval(progressiveTick, 2500);
           listening = true;
           status.textContent = "Listening…";
           status.classList.add("live");
+          reportStatus("listening");
           detect.catch(() => undefined);
         } catch (error) {
-          await releaseCapture();
           listening = false;
           status.classList.remove("live");
+          reportStatus("idle");
           status.textContent = error && error.name === "NotAllowedError" ? "Microphone permission denied" : "Could not start microphone";
         }
       }
 
+      async function flushCaptureTail() {
+        captureSink.beginFlush();
+        const ack = new Promise((resolve) => {
+          flushWaiter = resolve;
+        });
+        worklet?.port.postMessage({ cmd: "stop" });
+        await waitForFlush(ack, 250);
+        flushWaiter = undefined;
+        pcmChunks = captureSink.finishFlush();
+      }
+
       async function stopListening() {
         const stopStarted = Date.now();
-        listening = false;
         status.classList.remove("live");
         clearInterval(progressiveTimer);
-        try {
-          worklet?.disconnect();
-        } catch {
-          // already disconnected
-        }
-        media?.getTracks().forEach((track) => track.stop());
+        await flushCaptureTail();
+        listening = false;
+        const generation = sessionGate.next();
+        const busy = progressiveBusy;
+        progressiveBusy = false;
         const audioFinalizeMs = Date.now() - stopStarted;
         status.textContent = "Transcribing…";
-        await progressivePromise.catch(() => undefined);
+        reportStatus("polishing");
+        const plan = planFinalFlush({
+          progressiveBusy: busy,
+          sentChunks,
+          totalChunks: pcmChunks.length,
+          lastPartial,
+        });
         let asr = { text: "", latencyMs: 0, modelWarm: false, status: lastAsrStatus, error: lastAsrError };
         try {
-          asr = await transcribePcm(true);
+          const slice = pcmChunks.slice(plan.from, plan.to);
+          asr = await transcribePcm(plan.mode === "tail", slice, true, generation);
         } catch {
           asr = { ...asr, status: lastAsrStatus || 503, error: lastAsrError || "asr_unavailable" };
         }
-        await audioCtx?.close().catch(() => undefined);
-        audioCtx = undefined;
-        media = undefined;
-        worklet = undefined;
-        const raw = joinTranscriptSegments(lastPartial, asr.text || "");
+        if (!sessionGate.isCurrent(generation)) return;
+        const raw = joinFinalTranscript({
+          plan,
+          lastPartial,
+          asrText: asr.text || "",
+          joinSegments: joinTranscriptSegments,
+        });
         if (!raw) {
           const unavailable = asr.status === 503 || /not[_ ]ready|unavailable|not running/i.test(asr.error || lastAsrError);
           status.textContent = unavailable
             ? "Local speech model not running — open Settings for setup"
             : "No transcript";
+          reportStatus("idle");
           return;
         }
         status.textContent = "Polishing…";
@@ -327,6 +404,9 @@
         if (paste?.ok) status.textContent = "Pasted into active app";
         else if (paste?.clipboardPreserved) status.textContent = "Copied to clipboard — press Cmd+V to paste";
         else status.textContent = `Paste failed: ${paste?.error || "unknown"}`;
+        reportStatus("idle");
+        if (captureDirty) prewarmCapture().catch(() => undefined);
+        else armIdleMic();
       }
 
       async function toggle() {
@@ -336,12 +416,12 @@
           try {
             await stopListening();
           } catch {
-            await releaseCapture();
             status.textContent = "Dictation failed";
           } finally {
             listening = false;
             session = "idle";
             status.classList.remove("live");
+            reportStatus("idle");
           }
           return;
         }
@@ -350,9 +430,44 @@
           await startListening();
           session = listening ? "listening" : "idle";
         } catch {
-          await releaseCapture();
           listening = false;
           session = "idle";
+          reportStatus("idle");
+        }
+      }
+
+      async function startPtt() {
+        pttHeld = true;
+        const action = pttAction({ phase: "down", listening, session, held: pttHeld });
+        if (action === "defer-start" || action === "ignore") return;
+        session = "starting";
+        try {
+          await startListening();
+          session = listening ? "listening" : "idle";
+          if (!pttHeld && listening) await stopPtt();
+        } catch {
+          listening = false;
+          session = "idle";
+        }
+      }
+
+      async function stopPtt() {
+        pttHeld = false;
+        const action = pttAction({ phase: "up", listening, session, held: false });
+        if (action === "defer-stop" || action === "ignore") return;
+        session = "stopping";
+        try {
+          await stopListening();
+        } catch {
+          status.textContent = "Dictation failed";
+        } finally {
+          listening = false;
+          session = "idle";
+          status.classList.remove("live");
+          reportStatus("idle");
+          if (pttAction({ phase: "idle", listening, session, held: pttHeld }) === "start") {
+            await startPtt();
+          }
         }
       }
 
@@ -362,7 +477,18 @@
       window.stypeless.onWarmup(applyWarmup);
       window.stypeless.warmup().then(applyWarmup);
       window.stypeless.onToggle(() => toggle());
-      window.stypeless.onPtt(() => toggle());
+      window.stypeless.onPttDown(() => startPtt());
+      window.stypeless.onPttUp(() => stopPtt());
+      window.stypeless.onTeardown?.(() => {
+        teardownCapture().catch(() => undefined);
+      });
+      navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+        captureDirty = true;
+        if (listening) return;
+        prewarmCapture().catch(() => undefined);
+      });
+      prewarmCapture().catch(() => undefined);
+      reportStatus("idle");
     </script>
   </body>
 </html>

@@ -65,9 +65,9 @@ npm start -w @stypeless/desktop
 npm run dist -w @stypeless/desktop
 ```
 
-Default toggle: `Ctrl/Cmd+Shift+Space`. Push-to-talk: `Alt+Space` / `Option+Space`.
+Default toggle: `Ctrl/Cmd+Shift+Space`. Push-to-talk: hold `Alt+Space` / `Option+Space` to talk, release to transcribe and paste.
 
-macOS builds include the Stypeless icon and microphone entitlements. Developer ID builds also enable Hardened Runtime, `notarytool` notarization, and stapling. Unsigned CI/local builds are ad-hoc sealed without Hardened Runtime so the app can load `Electron Framework.framework` and `codesign --verify --deep --strict` still succeeds. See [docs/RELEASE.md](docs/RELEASE.md).
+macOS builds include the Stypeless icon, microphone entitlements, a menu bar tray, Launch at Login, and a small Swift helper for native paste, Accessibility context, and hold-to-talk. Grant **Microphone** and **Accessibility** when prompted. Apple Events remain as a fallback if the native helper is unavailable. Developer ID builds also enable Hardened Runtime, `notarytool` notarization, and stapling. Unsigned CI/local builds are ad-hoc sealed without Hardened Runtime so the app can load `Electron Framework.framework` and `codesign --verify --deep --strict` still succeeds. See [docs/RELEASE.md](docs/RELEASE.md).
 
 ```bash
 npm run asr:local     # keep local ASR warm on :8178

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getProviderHealth, routePolish, transcribeAudio } from "../src/lib/providers";
+import { getProviderHealth, routePolish, transcribeAudio, clampPolishTimeoutMs } from "../src/lib/providers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -168,5 +168,36 @@ describe("local provider health and routing", () => {
     });
     expect(polished.text).not.toMatch(/bravocharlie|charliebravo/);
     expect(polished.text).toContain("bravo charlie");
+  });
+
+  it("falls back to the original rules text when local LLM polish times out", async () => {
+    expect(clampPolishTimeoutMs(3000)).toBe(3000);
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/chat") || url.includes("/chat/completions")) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(resolve, 5000);
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+        return new Response(JSON.stringify({ message: { content: "too late" } }), { status: 200 });
+      }
+      throw new Error("offline");
+    });
+    const started = Date.now();
+    const polished = await routePolish("規則引擎句子", {
+      sourceLang: "zh-TW",
+      targetLang: "zh-TW",
+      glossaryHints: "",
+      localOnly: true,
+      mode: "local-free",
+      timeoutMs: 1500,
+    });
+    expect(polished.used).toBe(false);
+    expect(polished.provider).toBe("rules");
+    expect(polished.text).toBe("規則引擎句子");
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 });

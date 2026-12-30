@@ -4,6 +4,17 @@ All notable changes to Stypeless are documented here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+- Resident macOS helper for native Cmd+V paste, Accessibility context, and true push-to-talk keydown/keyup, with `osascript` fallback when the helper is unavailable.
+- Menu bar tray with Idle / Listening / Polishing status, Settings, Launch at Login, and Quit.
+- Microphone/`AudioContext` pre-warm, 2048-sample AudioWorklet batches, and local leading/trailing silence trim before ASR.
+
+### Changed
+- Local-free dictation talks to the warmed local ASR backends before probing Studio.
+- Stop no longer waits for an in-flight progressive transcription; stale partials are ignored and only the unsent tail (or a clean full buffer) is sent.
+- LLM polish uses a short configurable timeout (default 3s) and falls back to deterministic rules-engine text.
+- Stop waits for the AudioWorklet tail flush, progressive `sentChunks` updates are generation-scoped, the macOS helper is a universal macOS 11+ binary, and native paste no longer falls back to `osascript` after a helper timeout.
+
 ### Fixed
 - Ad-hoc macOS builds no longer enable Hardened Runtime, which made `Stypeless.app` abort at launch with a dyld Team ID mismatch against `Electron Framework.framework`.
 - Desktop HUD incremental transcription no longer drops audio captured during an in-flight request, repeats the previous partial, or inserts spaces between adjacent Chinese/Japanese segments.

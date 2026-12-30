@@ -21,14 +21,21 @@ describe("HUD incremental capture helpers", () => {
     assert.equal(joinTranscriptSegments("今天開會，", "討論進度"), "今天開會，討論進度");
   });
 
-  it("locks the chunk cursor, skips empty slices, and serializes stop", () => {
+  it("locks the chunk cursor, skips empty slices, and does not block stop on partials", () => {
     const hud = readFileSync(resolve(root, "src/hud.html"), "utf8");
     assert.match(hud, /const endIdx = pcmChunks\.length/);
     assert.match(hud, /pcmChunks\.slice\(sentChunks, endIdx\)/);
-    assert.match(hud, /if \(incremental && result\?\.ok\) sentChunks = endIdx/);
+    assert.match(hud, /chunkCursor\.commit\(generation, endIdx/);
+    assert.match(hud, /flush-complete/);
+    assert.match(hud, /waitForFlush/);
     assert.match(hud, /if \(!slice\.length\) return \{ text: "", latencyMs: 0, ok: true, status: 200 \}/);
     assert.doesNotMatch(hud, /if \(!slice\.length\) return \{ text: lastPartial/);
-    assert.match(hud, /await progressivePromise/);
+    assert.doesNotMatch(hud, /await progressivePromise/);
+    assert.match(hud, /planFinalFlush/);
+    assert.match(hud, /sessionGate\.next\(\)/);
+    assert.match(hud, /onPttDown/);
+    assert.match(hud, /onPttUp/);
+    assert.match(hud, /prewarmCapture/);
     assert.match(hud, /session === "starting" \|\| session === "stopping"/);
     assert.match(hud, /Local speech model not running — open Settings for setup/);
     assert.match(hud, /Copied to clipboard — press Cmd\+V to paste/);
@@ -97,10 +104,19 @@ describe("desktop fallback wiring", () => {
     assert.match(main, /asrChild\.kill\(\)/);
     assert.match(main, /status === "unavailable"/);
     assert.match(main, /after\.status === "warming"/);
+    assert.match(main, /osascriptPaste/);
+    assert.match(main, /transcribeWithRouting/);
+    assert.match(main, /setLoginItemSettings/);
+    assert.match(main, /watchPtt/);
+    assert.match(main, /unwatchPtt/);
+    assert.match(main, /shouldFallbackToOsascript/);
+    assert.match(main, /}, 700\);/);
+    assert.doesNotMatch(main, /via === "native" \? 280/);
     const settings = readFileSync(resolve(root, "src/settings.html"), "utf8");
     assert.match(settings, /Open Local Setup Guide/);
     assert.match(settings, /openSetupDocs/);
     assert.match(settings, /brew install ollama whisper-cpp/);
+    assert.match(settings, /Launch at Login/);
     assert.doesNotMatch(settings, /bash scripts\/setup-local\.sh/);
   });
 });

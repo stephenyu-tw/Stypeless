@@ -11,6 +11,7 @@ coverage/
 .DS_Store
 apps/desktop/release/
 apps/desktop/dist/
+apps/desktop/native/macos/dist/
 apps/web/.pglite/
 *.tsbuildinfo
 .turbo/

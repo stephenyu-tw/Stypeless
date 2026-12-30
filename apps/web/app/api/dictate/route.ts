@@ -67,11 +67,22 @@ export async function POST(request: Request) {
     const llmLimited = await enforceRateLimit(viewer.sub, "llm", 15);
     const llmStarted = Date.now();
     if (!llmLimited) {
-      const llm = await maybeLlmPolish(polished, {
-        ...options,
-        glossaryHints: glossaryPromptHints(glossary),
-        localOnly: policies.localOnly || body.mode === "local-free",
-        mode: (body.mode as InferenceMode | "auto") || "auto",
+      const timeoutMs = Math.min(8000, Math.max(1500, Number(body.llmTimeoutMs ?? 3000) || 3000));
+      const rulesText = polished;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const llm = await Promise.race([
+        maybeLlmPolish(polished, {
+          ...options,
+          glossaryHints: glossaryPromptHints(glossary),
+          localOnly: policies.localOnly || body.mode === "local-free",
+          mode: (body.mode as InferenceMode | "auto") || "auto",
+          timeoutMs,
+        }),
+        new Promise<{ text: string; used: boolean; provider?: string; mode?: InferenceMode }>((resolve) => {
+          timeoutHandle = setTimeout(() => resolve({ text: rulesText, used: false, provider: "rules", mode: "rules" }), timeoutMs);
+        }),
+      ]).finally(() => {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
       });
       llmMs = Date.now() - llmStarted;
       polished = llm.text;

@@ -15,6 +15,8 @@ describe("desktop packaging assets", () => {
     assert.equal(pkg.build.mac.icon, "build/icon.icns");
     assert.equal(pkg.version, "0.2.0");
     assert.match(pkg.scripts.prepack, /packages\/core/);
+    assert.match(pkg.scripts.prepack, /build-mac-helper/);
+    assert.match(JSON.stringify(pkg.build.extraResources), /native\/macos\/dist/);
     assert.match(readFileSync(resolve(root, "src/main.js"), "utf8"), /ELECTRON_RUN_AS_NODE/);
     const verify = readFileSync(resolve(root, "scripts/verify-mac-signature.sh"), "utf8");
     assert.match(verify, /Contents\/_CodeSignature\/CodeResources/);
